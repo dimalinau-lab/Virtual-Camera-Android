@@ -9,7 +9,7 @@
   <a href="#virtualcamnative-android---посібник-українською">Українська</a>
 </p>
 
-[![Version](https://img.shields.io/badge/version-3.1.0-blue.svg?style=flat-square)](https://github.com/dimalinau-lab/Virtual-Camera-Android/releases)
+[![Version](https://img.shields.io/badge/version-3.2.0-blue.svg?style=flat-square)](https://github.com/dimalinau-lab/Virtual-Camera-Android/releases)
 [![Android Platform](https://img.shields.io/badge/Platform-Android%208.0%2B%20(API%2026--35)-3DDC84.svg?style=flat-square&logo=android)](https://developer.android.com/)
 [![Video Codec](https://img.shields.io/badge/Encoder-MediaCodec%20HEVC%20%2F%20H.265-orange.svg?style=flat-square)](https://developer.android.com/reference/android/media/MediaCodec)
 [![Camera API](https://img.shields.io/badge/Capture-Camera2%20%2B%20OpenGL%20ES-blue.svg?style=flat-square)](https://developer.android.com/reference/android/hardware/camera2/package-summary)
@@ -37,7 +37,7 @@
 | **Audio Capture** | 48 kHz, 16-bit PCM | Dedicated `AudioRecord` TCP stream (`:8555`) with hardware NS/AEC |
 | **Network Ports** | `8080` (Control Server), `8554` (Video TCP), `8555` (Audio TCP), `8888` (UDP Discovery), `8000` (PC Wake/UI) | Automatic ADB port forwarding over USB |
 | **Android SDK** | Min SDK 26 (Android 8.0) \| Target SDK 35 (Android 15) | Compiled with SDK 37, Java 17 toolchain |
-| **Release Artifact** | `VirtualCam-v3.1.0.apk` | Companion to `VirtualCam_Setup_v3.1.0.exe` |
+| **Release Artifact** | `VirtualCam-v3.2.0.apk` | Companion to `VirtualCam_Setup_v3.2.0.exe` |
 
 ---
 
@@ -131,7 +131,7 @@
 ## Quick Start
 
 ### Installation
-- **Pre-Built APK (Fastest):** Download and install [`VirtualCam-v3.1.0.apk`](https://github.com/dimalinau-lab/Virtual-Camera-Android/releases) (or from the [PC Releases page](https://github.com/dimalinau-lab/Virtual-Camera/releases)).
+- **Pre-Built APK (Fastest):** Download and install [`VirtualCam-v3.2.0.apk`](https://github.com/dimalinau-lab/Virtual-Camera-Android/releases) (or from the [PC Releases page](https://github.com/dimalinau-lab/Virtual-Camera/releases)).
 - **Build from Source:** See [Building from Source](#building-from-source).
 
 ### USB Mode (Lowest Latency & Maximum Stability)
@@ -258,7 +258,7 @@ Distributed under the **MIT License**. See [`LICENSE`](LICENSE) for more informa
 | **Аудиозахват** | 48 кГц, 16 бит PCM | Поток `AudioRecord` (`:8555`) с аппаратным шумоподавлением |
 | **Сетевые порты** | `8080` (Phone API), `8554` (Video TCP), `8555` (Audio TCP), `8888` (UDP Discovery), `8000` (PC Wake/UI) | Автоматический проброс через ADB по USB |
 | **Требования к Android** | Android 8.0+ (API 26), Target SDK 35 (Android 15) | Compile SDK 37, JDK 17 |
-| **Файл релиза** | `VirtualCam-v3.1.0.apk` | Полная совместимость с `VirtualCam_Setup_v3.1.0.exe` |
+| **Файл релиза** | `VirtualCam-v3.2.0.apk` | Полная совместимость с `VirtualCam_Setup_v3.2.0.exe` |
 
 ---
 
@@ -280,7 +280,7 @@ Distributed under the **MIT License**. See [`LICENSE`](LICENSE) for more informa
 ## Быстрый старт
 
 ### Способ установки
-- **Готовый APK (Рекомендуется):** Скачайте и установите [`VirtualCam-v3.1.0.apk`](https://github.com/dimalinau-lab/Virtual-Camera-Android/releases) (или со страницы [релизов ПК](https://github.com/dimalinau-lab/Virtual-Camera/releases)).
+- **Готовый APK (Рекомендуется):** Скачайте и установите [`VirtualCam-v3.2.0.apk`](https://github.com/dimalinau-lab/Virtual-Camera-Android/releases) (или со страницы [релизов ПК](https://github.com/dimalinau-lab/Virtual-Camera/releases)).
 - **Сборка из исходников:** См. [Сборка APK из исходников](#сборка-apk-из-исходников).
 
 ### Режим USB (Минимальная задержка)
@@ -341,7 +341,7 @@ cd Virtual-Camera-Android
 | **Аудіозахоплення** | 48 кГц, 16 біт PCM | Потік `AudioRecord` (`:8555`) з апаратним шумопоглинанням |
 | **Мережеві порти** | `8080` (Phone API), `8554` (Video TCP), `8555` (Audio TCP), `8888` (UDP Discovery), `8000` (PC Wake/UI) | Автоматичне перенаправлення через ADB по USB |
 | **Вимоги до Android** | Android 8.0+ (API 26), Target SDK 35 (Android 15) | Compile SDK 37, JDK 17 |
-| **Файл релізу** | `VirtualCam-v3.1.0.apk` | Повна сумісність із `VirtualCam_Setup_v3.1.0.exe` |
+| **Файл релізу** | `VirtualCam-v3.2.0.apk` | Повна сумісність із `VirtualCam_Setup_v3.2.0.exe` |
 
 ---
 
@@ -363,7 +363,7 @@ cd Virtual-Camera-Android
 ## Швидкий старт
 
 ### Спосіб встановлення
-- **Готовий APK (Рекомендовано):** Завантажте та встановіть [`VirtualCam-v3.1.0.apk`](https://github.com/dimalinau-lab/Virtual-Camera-Android/releases) (або зі сторінки [релізів ПК](https://github.com/dimalinau-lab/Virtual-Camera/releases)).
+- **Готовий APK (Рекомендовано):** Завантажте та встановіть [`VirtualCam-v3.2.0.apk`](https://github.com/dimalinau-lab/Virtual-Camera-Android/releases) (або зі сторінки [релізів ПК](https://github.com/dimalinau-lab/Virtual-Camera/releases)).
 - **Збирання з вихідного коду:** Див. [Збирання APK з вихідного коду](#збирання-apk-з-вихідного-коду).
 
 ### Підключення через USB (Рекомендовано)

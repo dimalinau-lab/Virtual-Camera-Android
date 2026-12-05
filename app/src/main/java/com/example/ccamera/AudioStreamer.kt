@@ -1,6 +1,7 @@
 package com.example.ccamera
 
 import android.annotation.SuppressLint
+import android.content.Context
 import android.media.AudioFormat
 import android.media.AudioRecord
 import android.media.AudioTimestamp
@@ -19,7 +20,8 @@ import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 
 class AudioStreamer(
-    private val port: Int = 8555
+    private val port: Int = 8555,
+    private val context: Context? = null
 ) {
     companion object {
         private const val TAG = "AudioStreamer"
@@ -76,6 +78,10 @@ class AudioStreamer(
                 while (isRunning.get()) {
                     try {
                         val socket = ss.accept()
+                        if (!StreamAuthHelper.authenticateClientSocket(context ?: PairingManager.appContext, socket)) {
+                            try { socket.close() } catch (_: Exception) {}
+                            continue
+                        }
                         socket.tcpNoDelay = true
                         socket.trafficClass = 0x10
                         socket.sendBufferSize = 64 * 1024

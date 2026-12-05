@@ -673,13 +673,15 @@ class FloatingCameraService : Service(),
                 true
             }
 
+            @Suppress("DEPRECATION")
+            val legacyFullScreenFlag = WindowManager.LayoutParams.FLAG_FULLSCREEN
             val params = WindowManager.LayoutParams(
                 WindowManager.LayoutParams.MATCH_PARENT,
                 WindowManager.LayoutParams.MATCH_PARENT,
                 WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
                 WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
                         WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
-                        WindowManager.LayoutParams.FLAG_FULLSCREEN or
+                        legacyFullScreenFlag or
                         WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON,
                 PixelFormat.OPAQUE
             ).apply {
@@ -731,7 +733,7 @@ class FloatingCameraService : Service(),
         Log.i("ROUTING_DEBUG", "startCameraAndStreamerInternal: targetWidth=$targetWidth, targetHeight=$targetHeight, targetFps=$targetFps")
         if (audioStreamer == null) {
             try {
-                audioStreamer = AudioStreamer(8555).apply {
+                audioStreamer = AudioStreamer(8555, applicationContext).apply {
                     audioSink = { pcm, size, ptsUs ->
                         streamer?.enqueueAudio(pcm, size, ptsUs)
                     }
@@ -750,7 +752,8 @@ class FloatingCameraService : Service(),
                     height = targetHeight,
                     bitRate = targetBitrate,
                     frameRate = targetFps,
-                    listener = this
+                    listener = this,
+                    context = applicationContext
                 ).apply {
                     start()
                 }
@@ -878,7 +881,8 @@ class FloatingCameraService : Service(),
                     height = targetHeight,
                     bitRate = targetBitrate,
                     frameRate = targetFps,
-                    listener = this
+                    listener = this,
+                    context = applicationContext
                 ).apply {
                     start()
                     streamer = this
@@ -891,7 +895,7 @@ class FloatingCameraService : Service(),
                 val targetLensFacing = if (currentCameraFacingName == "back") CameraCharacteristics.LENS_FACING_BACK else CameraCharacteristics.LENS_FACING_FRONT
                 var selectedCameraId: String? = currentExplicitCameraId
                 if (selectedCameraId != null) {
-                    val valid = try { manager.getCameraCharacteristics(selectedCameraId) != null } catch (_: Exception) { false }
+                    val valid = try { manager.getCameraCharacteristics(selectedCameraId); true } catch (_: Exception) { false }
                     if (!valid) {
                         Log.w("ROUTING_DEBUG", "selectedCameraId $selectedCameraId недоступна в CameraManager, сброс на default")
                         selectedCameraId = null
@@ -917,24 +921,22 @@ class FloatingCameraService : Service(),
                     val isAux30Capped = (selectedCameraId == ultraWideCameraId || selectedCameraId == macroCameraId ||
                                          selectedCameraId == "50" || selectedCameraId == "54") && (hwUpper <= 30)
                     val maxSensorFps = if (isAux30Capped || currentCameraFacingName == "front") hwUpper else maxOf(hwUpper, 60)
-                    
-                    // Восстановление 60 FPS при переключении на основную камеру (1x), если датчик поддерживает 60 FPS
-                    if (!isAux30Capped && currentCameraFacingName == "back" && (selectedCameraId == "0" || selectedCameraId == null)) {
-                        if (userConfiguredFps >= 60 && maxSensorFps >= 60 && targetFps < 60) {
-                            Log.i("ROUTING_DEBUG", "Автоматическое восстановление 60 FPS на 1x: $targetFps -> 60 FPS")
-                            targetFps = userConfiguredFps
-                        }
+
+                    // Восстановление пользовательского 60 FPS при возврате на сенсор с поддержкой 60 FPS
+                    if (!isAux30Capped && maxSensorFps >= 60 && userConfiguredFps >= 60 && targetFps < userConfiguredFps) {
+                        Log.i("ROUTING_DEBUG", "Автоматическое восстановление ${userConfiguredFps} FPS на сенсоре $selectedCameraId ($currentCameraFacingName): $targetFps -> $userConfiguredFps FPS")
+                        targetFps = userConfiguredFps
                     }
 
                     val effectiveFps = minOf(targetFps, maxSensorFps)
                     activeMaxFps = maxSensorFps
                     val rawSupported = (normalRanges.map { it.upper }) + listOf(30, 60)
                     activeSupportedFps = rawSupported.distinct().sorted()
-                    Log.i("ROUTING_DEBUG", "Выбрана камера $selectedCameraId ($currentCameraFacingName): hwUpper=$hwUpper, maxFps=$activeMaxFps, effectiveFps=$effectiveFps, supportedFps=$activeSupportedFps")
+                    Log.i("ROUTING_DEBUG", "Выбрана камера $selectedCameraId ($currentCameraFacingName): hwUpper=$hwUpper, maxFps=$activeMaxFps, effectiveFps=$effectiveFps, targetFps=$targetFps, userConfiguredFps=$userConfiguredFps, supportedFps=$activeSupportedFps")
 
-                    if (activeStreamer.frameRate != targetFps) {
-                        Log.i("ROUTING_DEBUG", "Настройка MediaCodec под целевой FPS: ${activeStreamer.frameRate} -> $targetFps FPS")
-                        activeStreamer.reinitCodec(targetWidth, targetHeight, targetFps, targetBitrate)
+                    if (activeStreamer.frameRate != effectiveFps) {
+                        Log.i("ROUTING_DEBUG", "Настройка MediaCodec под эффективный FPS: ${activeStreamer.frameRate} -> $effectiveFps FPS")
+                        activeStreamer.reinitCodec(targetWidth, targetHeight, effectiveFps, targetBitrate)
                     }
                 }
 
@@ -2649,20 +2651,22 @@ class FloatingCameraService : Service(),
                 } catch (_: Exception) {}
                 glRenderer = null
 
+                val effectiveFps = minOf(targetFps, activeMaxFps)
                 val activeStreamer = streamer ?: RawH265Streamer(
                     port = 8554,
                     width = newWidth,
                     height = newHeight,
                     bitRate = targetBitrate,
-                    frameRate = targetFps,
-                    listener = this
+                    frameRate = effectiveFps,
+                    listener = this,
+                    context = applicationContext
                 ).apply {
                     start()
                     streamer = this
                     isStreaming = true
                 }
 
-                val newSurface = activeStreamer.reinitCodec(newWidth, newHeight, targetFps, targetBitrate)
+                val newSurface = activeStreamer.reinitCodec(newWidth, newHeight, effectiveFps, targetBitrate)
                 val camera = cameraDevice
                 if (camera != null && newSurface != null && newSurface.isValid) {
                     startCamera2Session(camera)

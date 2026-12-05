@@ -198,7 +198,7 @@ class ControlServer(
                         when (decision) {
                             PairingDecision.ALLOW_ALWAYS -> {
                                 val newToken = UUID.randomUUID().toString()
-                                prefs.edit().putString(clientId, newToken).apply()
+                                prefs.edit().putString(clientId, newToken).commit()
                                 newJsonResponse(
                                     Response.Status.OK,
                                     "{\"status\":\"paired\",\"auth_token\":\"$newToken\",\"type\":\"always\"}"
@@ -259,7 +259,7 @@ class ControlServer(
                             when (decision) {
                                 PairingDecision.ALLOW_ALWAYS -> {
                                     val newToken = UUID.randomUUID().toString()
-                                    prefs.edit().putString(clientId, newToken).apply()
+                                    prefs.edit().putString(clientId, newToken).commit()
                                     issuedToken = newToken
                                     isAuthorized = true
                                 }
@@ -525,6 +525,7 @@ class ControlServer(
                         put("resolution", status.resolution)
                         put("auto_framing", status.isAutoFraming)
                         put("pipeline_mode", status.pipelineMode)
+                        put("allow_legacy_tcp", StreamAuthHelper.isLegacyTcpAllowed(context))
                         put("stabilization", status.isStabilization)
                         put("has_ois", status.hasOis)
                         put("has_eis", status.hasEis)
@@ -547,6 +548,21 @@ class ControlServer(
                 }
                 "/api/diagnostics" -> {
                     return newJsonResponse(Response.Status.OK, callback.getDiagnosticsJson())
+                }
+                "/api/security" -> {
+                    if (method == Method.POST) {
+                        val allowParam = jsonObj?.let {
+                            if (it.has("allow_legacy_tcp")) it.optBoolean("allow_legacy_tcp", true) else null
+                        } ?: parms["allow_legacy_tcp"]?.firstOrNull()?.let { it == "true" || it == "1" }
+                        if (allowParam != null) {
+                            StreamAuthHelper.setLegacyTcpAllowed(context, allowParam)
+                        }
+                    }
+                    val curAllow = StreamAuthHelper.isLegacyTcpAllowed(context)
+                    return newJsonResponse(
+                        Response.Status.OK,
+                        "{\"status\":\"ok\",\"allow_legacy_tcp\":$curAllow}"
+                    )
                 }
             }
         } catch (e: Exception) {

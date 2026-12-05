@@ -66,4 +66,26 @@
     <string name="action_camera">Camera</string>
     <string name="action_mic">Microphone</string>
     <string name="action_close">Close</string>
+
+    <!-- Stream Auth Security -->
+    <string name="security_badge_strict">STRICT</string>
+    <string name="security_badge_compat">OPEN</string>
+    <string name="security_dialog_title">Wi-Fi Stream Security</string>
+    <string name="security_strict_desc">Require a paired MCAUTH token on TCP video/audio ports.\n\nCurrent mode: %1$s</string>
+    <string name="security_mode_strict">Strict (token required)</string>
+    <string name="security_mode_compat">Compatible (legacy fallback)</string>
+    <string name="security_enable_strict">Enable Strict</string>
+    <string name="security_disable_strict">Allow Legacy</string>
+    <string name="security_toast_strict_on">Strict Wi-Fi Auth: ON</string>
+    <string name="security_toast_strict_off">Strict Wi-Fi Auth: OFF (legacy compatible)</string>
+    <string name="status_streaming_info">Streaming • %1$dp %2$d FPS</string>
+    <string name="paired_pcs_button">Trusted PCs (%1$d)</string>
+    <string name="paired_pcs_title">Trusted PCs (%1$d)</string>
+    <string name="paired_pcs_empty">No saved paired PCs</string>
+    <string name="paired_pc_revoke_title">Revoke PC access?</string>
+    <string name="paired_pc_revoke_msg">Remove \"%1$s\" from trusted clients? It will need pairing confirmation next time.</string>
+    <string name="paired_pc_revoke_action">Revoke</string>
+    <string name="paired_pc_revoke_all">Revoke All</string>
+    <string name="paired_pc_revoked_toast">Access revoked: %1$s</string>
+    <string name="paired_pc_revoked_all_toast">All trusted PCs cleared</string>
 </resources>

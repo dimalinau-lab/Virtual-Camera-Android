@@ -327,6 +327,9 @@ class MainActivity : AppCompatActivity() {
                     if (st.width > 0 && st.height > 0) {
                         setupPreviewSurface(st.width, st.height)
                     }
+                    if (service.isStreamingActive()) {
+                        updateStreamingStatusUI(true)
+                    }
                 }
             }
         }
@@ -601,6 +604,11 @@ class MainActivity : AppCompatActivity() {
             true
         }
 
+        binding.btnSecurityMode.setOnClickListener {
+            showSecurityDialog()
+        }
+        updateSecurityChipUI()
+
         binding.btnLanguageSelector.setOnClickListener {
             showLanguageDialog()
         }
@@ -853,7 +861,13 @@ class MainActivity : AppCompatActivity() {
 
     private fun updateStreamingStatusUI(isStreaming: Boolean) {
         if (isStreaming) {
-            binding.statusText.setText(R.string.status_streaming)
+            val st = cameraService?.getStatus()
+            if (st != null && st.width > 0 && st.height > 0 && st.currentFps > 0) {
+                val resP = minOf(st.width, st.height)
+                binding.statusText.text = getString(R.string.status_streaming_info, resP, st.currentFps)
+            } else {
+                binding.statusText.setText(R.string.status_streaming)
+            }
             binding.statusDot.backgroundTintList = ColorStateList.valueOf(Color.parseColor("#10B981"))
             showZenUi()
         } else {
@@ -1249,8 +1263,86 @@ class MainActivity : AppCompatActivity() {
             .show()
     }
 
+    private fun showSecurityDialog() {
+        val strictModeActive = !StreamAuthHelper.isLegacyTcpAllowed(this)
+        val pairedCount = PairingManager.getPairedClients(this).size
+        val modeLabel = getString(
+            if (strictModeActive) R.string.security_mode_strict else R.string.security_mode_compat
+        )
+        val actionLabel = getString(
+            if (strictModeActive) R.string.security_disable_strict else R.string.security_enable_strict
+        )
+
+        AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+            .setTitle(R.string.security_dialog_title)
+            .setMessage(getString(R.string.security_strict_desc, modeLabel))
+            .setPositiveButton(actionLabel) { _, _ ->
+                val nextAllowLegacy = strictModeActive
+                StreamAuthHelper.setLegacyTcpAllowed(this, nextAllowLegacy)
+                updateSecurityChipUI()
+                Toast.makeText(
+                    this,
+                    getString(if (!nextAllowLegacy) R.string.security_toast_strict_on else R.string.security_toast_strict_off),
+                    Toast.LENGTH_SHORT
+                ).show()
+            }
+            .setNeutralButton(getString(R.string.paired_pcs_button, pairedCount)) { _, _ ->
+                showPairedClientsDialog()
+            }
+            .setNegativeButton(android.R.string.cancel, null)
+            .show()
+    }
+
+    private fun showPairedClientsDialog() {
+        val clients = PairingManager.getPairedClients(this)
+        val builder = AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+            .setTitle(getString(R.string.paired_pcs_title, clients.size))
+            .setNegativeButton(android.R.string.cancel, null)
+
+        if (clients.isEmpty()) {
+            builder.setMessage(R.string.paired_pcs_empty)
+        } else {
+            val labels = clients.map { entry ->
+                val suffix = if (entry.token.length >= 4) " (…${entry.token.takeLast(4)})" else ""
+                entry.clientId + suffix
+            }.toTypedArray()
+
+            builder.setItems(labels) { _, which ->
+                confirmRevokeClient(clients[which].clientId)
+            }
+            builder.setNeutralButton(R.string.paired_pc_revoke_all) { _, _ ->
+                PairingManager.revokeAllClients(this)
+                Toast.makeText(this, getString(R.string.paired_pc_revoked_all_toast), Toast.LENGTH_SHORT).show()
+            }
+        }
+        builder.show()
+    }
+
+    private fun confirmRevokeClient(clientId: String) {
+        AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+            .setTitle(R.string.paired_pc_revoke_title)
+            .setMessage(getString(R.string.paired_pc_revoke_msg, clientId))
+            .setPositiveButton(R.string.paired_pc_revoke_action) { _, _ ->
+                PairingManager.revokeClientById(this, clientId)
+                Toast.makeText(this, getString(R.string.paired_pc_revoked_toast, clientId), Toast.LENGTH_SHORT).show()
+            }
+            .setNegativeButton(android.R.string.cancel, null)
+            .show()
+    }
+
+    private fun updateSecurityChipUI() {
+        val isStrict = !StreamAuthHelper.isLegacyTcpAllowed(this)
+        binding.tvSecurityBadge.text = getString(
+            if (isStrict) R.string.security_badge_strict else R.string.security_badge_compat
+        )
+        binding.tvSecurityBadge.setTextColor(
+            Color.parseColor(if (isStrict) "#34D399" else "#A1A1AA")
+        )
+    }
+
     private fun updateLanguageSelectorUI() {
         binding.tvLanguageCode.text = LocaleHelper.getDisplayCode(this)
+        updateSecurityChipUI()
     }
 
     override fun onDestroy() {

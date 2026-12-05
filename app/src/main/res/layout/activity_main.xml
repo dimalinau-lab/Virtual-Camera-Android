@@ -55,6 +55,33 @@
                 android:textStyle="bold" />
         </LinearLayout>
 
+        <!-- Wi-Fi Stream Security Chip -->
+        <LinearLayout
+            android:id="@+id/btnSecurityMode"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_toStartOf="@+id/btnLanguageSelector"
+            android:layout_centerVertical="true"
+            android:layout_marginEnd="6dp"
+            android:orientation="horizontal"
+            android:gravity="center_vertical"
+            android:background="@drawable/bg_temp_badge"
+            android:paddingHorizontal="9dp"
+            android:paddingVertical="5dp"
+            android:clickable="true"
+            android:focusable="true"
+            android:contentDescription="@string/security_dialog_title">
+
+            <TextView
+                android:id="@+id/tvSecurityBadge"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="@string/security_badge_compat"
+                android:textColor="#A1A1AA"
+                android:textSize="11sp"
+                android:textStyle="bold" />
+        </LinearLayout>
+
         <!-- Language Selector Chip (Right-center) -->
         <LinearLayout
             android:id="@+id/btnLanguageSelector"
@@ -62,7 +89,7 @@
             android:layout_height="wrap_content"
             android:layout_toStartOf="@+id/batteryTempPill"
             android:layout_centerVertical="true"
-            android:layout_marginEnd="8dp"
+            android:layout_marginEnd="6dp"
             android:orientation="horizontal"
             android:gravity="center_vertical"
             android:background="@drawable/bg_temp_badge"

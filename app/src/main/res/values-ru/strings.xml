@@ -66,5 +66,27 @@
     <string name="action_camera">Камера</string>
     <string name="action_mic">Микрофон</string>
     <string name="action_close">Закрыть</string>
+
+    <!-- Безопасность Wi-Fi потока -->
+    <string name="security_badge_strict">STRICT</string>
+    <string name="security_badge_compat">OPEN</string>
+    <string name="security_dialog_title">Безопасность Wi-Fi потока</string>
+    <string name="security_strict_desc">Требовать токен сопряжения MCAUTH для видео и аудио TCP-портов.\n\nТекущий режим: %1$s</string>
+    <string name="security_mode_strict">Строгий (только с токеном)</string>
+    <string name="security_mode_compat">Совместимый (legacy fallback)</string>
+    <string name="security_enable_strict">Включить строгий</string>
+    <string name="security_disable_strict">Разрешить legacy</string>
+    <string name="security_toast_strict_on">Строгая авторизация Wi-Fi: ВКЛ</string>
+    <string name="security_toast_strict_off">Строгая авторизация Wi-Fi: ВЫКЛ (legacy)</string>
+    <string name="status_streaming_info">Трансляция • %1$dp %2$d FPS</string>
+    <string name="paired_pcs_button">Доверенные ПК (%1$d)</string>
+    <string name="paired_pcs_title">Доверенные ПК (%1$d)</string>
+    <string name="paired_pcs_empty">Сохранённых доверенных ПК нет</string>
+    <string name="paired_pc_revoke_title">Отозвать доступ ПК?</string>
+    <string name="paired_pc_revoke_msg">Удалить \"%1$s\" из доверенных клиентов? При следующем подключении потребуется подтверждение.</string>
+    <string name="paired_pc_revoke_action">Отозвать</string>
+    <string name="paired_pc_revoke_all">Сбросить все</string>
+    <string name="paired_pc_revoked_toast">Доступ отозван: %1$s</string>
+    <string name="paired_pc_revoked_all_toast">Все доверенные ПК сброшены</string>
 </resources>
 

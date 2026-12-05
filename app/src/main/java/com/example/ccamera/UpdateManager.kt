@@ -34,6 +34,52 @@ class UpdateManager(private val context: Context) {
             "github-releases.githubusercontent.com",
             "codeload.github.com"
         )
+
+        fun parseSha256Sums(sumsContent: String, assetFilename: String): String {
+            if (sumsContent.isBlank() || assetFilename.isBlank()) return ""
+            val targetLower = assetFilename.lowercase()
+            for (rawLine in sumsContent.lineSequence()) {
+                val line = rawLine.trim().removePrefix("\uFEFF")
+                if (line.isEmpty()) continue
+                val parts = line.split(Regex("\\s+"), limit = 2)
+                if (parts.size < 2) continue
+                val hash = parts[0].lowercase()
+                if (hash.length != 64 || !hash.all { it in '0'..'9' || it in 'a'..'f' }) continue
+                val fileCol = parts[1].trimStart('*').substringAfterLast('/').substringAfterLast('\\').lowercase()
+                if (fileCol == targetLower) return hash
+            }
+            return ""
+        }
+
+        fun computeSha256(file: File): String {
+            return try {
+                val md = java.security.MessageDigest.getInstance("SHA-256")
+                file.inputStream().use { input ->
+                    val buf = ByteArray(32 * 1024)
+                    var read: Int
+                    while (input.read(buf).also { read = it } != -1) {
+                        md.update(buf, 0, read)
+                    }
+                }
+                md.digest().joinToString("") { "%02x".format(it) }
+            } catch (_: Exception) {
+                ""
+            }
+        }
+
+        fun isNewerVersion(remote: String, local: String): Boolean {
+            if (remote.isEmpty() || local.isEmpty()) return false
+            val rParts = remote.split(".").mapNotNull { it.toIntOrNull() }
+            val lParts = local.split(".").mapNotNull { it.toIntOrNull() }
+            val maxLen = maxOf(rParts.size, lParts.size)
+            for (i in 0 until maxLen) {
+                val r = if (i < rParts.size) rParts[i] else 0
+                val l = if (i < lParts.size) lParts[i] else 0
+                if (r > l) return true
+                if (r < l) return false
+            }
+            return false
+        }
     }
 
     private fun isAllowedDownloadUrl(rawUrl: String): Boolean {
@@ -94,7 +140,8 @@ class UpdateManager(private val context: Context) {
         val latestVersion: String,
         val releaseNotes: String,
         val downloadUrl: String,
-        val apkSize: Long
+        val apkSize: Long,
+        val expectedSha256: String = ""
     )
 
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -127,17 +174,33 @@ class UpdateManager(private val context: Context) {
 
                 var downloadUrl = ""
                 var apkSize = 0L
+                var apkAssetName = ""
+                var expectedSha256 = ""
+                var sumsUrl = ""
 
                 val assets = json.optJSONArray("assets")
                 if (assets != null) {
                     for (i in 0 until assets.length()) {
                         val asset = assets.getJSONObject(i)
                         val name = asset.optString("name", "")
-                        if (name.endsWith(".apk", ignoreCase = true)) {
+                        if (downloadUrl.isEmpty() && name.endsWith(".apk", ignoreCase = true)) {
                             downloadUrl = asset.optString("browser_download_url", "")
                             apkSize = asset.optLong("size", 0L)
-                            break
+                            apkAssetName = name
+                            val digest = asset.optString("digest", "")
+                            if (digest.startsWith("sha256:", ignoreCase = true)) {
+                                expectedSha256 = digest.substring(7).lowercase()
+                            }
+                        } else if (name.equals("SHA256SUMS.txt", ignoreCase = true)) {
+                            sumsUrl = asset.optString("browser_download_url", "")
                         }
+                    }
+                }
+
+                if (expectedSha256.isEmpty() && sumsUrl.isNotEmpty() && apkAssetName.isNotEmpty()) {
+                    val sumsText = fetchTextFromAllowedUrl(sumsUrl)
+                    if (sumsText.isNotEmpty()) {
+                        expectedSha256 = parseSha256Sums(sumsText, apkAssetName)
                     }
                 }
 
@@ -150,7 +213,8 @@ class UpdateManager(private val context: Context) {
                     latestVersion = latestVersion,
                     releaseNotes = bodyNotes,
                     downloadUrl = downloadUrl,
-                    apkSize = apkSize
+                    apkSize = apkSize,
+                    expectedSha256 = expectedSha256
                 )
 
                 withContext(Dispatchers.Main) {
@@ -255,6 +319,15 @@ class UpdateManager(private val context: Context) {
                     return@launch
                 }
 
+                if (updateInfo.expectedSha256.isNotBlank()) {
+                    val actualSha = computeSha256(targetFile)
+                    if (actualSha.isBlank() || !actualSha.equals(updateInfo.expectedSha256, ignoreCase = true)) {
+                        targetFile.delete()
+                        withContext(Dispatchers.Main) { onError("Ошибка проверки SHA-256 контрольной суммы APK") }
+                        return@launch
+                    }
+                }
+
                 if (!verifyApkPackageAndSignature(targetFile)) {
                     targetFile.delete()
                     withContext(Dispatchers.Main) { onError("Ошибка проверки подписи APK") }
@@ -313,18 +386,34 @@ class UpdateManager(private val context: Context) {
         }
     }
 
-    private fun isNewerVersion(remote: String, local: String): Boolean {
-        if (remote.isEmpty() || local.isEmpty()) return false
-        val rParts = remote.split(".").mapNotNull { it.toIntOrNull() }
-        val lParts = local.split(".").mapNotNull { it.toIntOrNull() }
-        val maxLen = maxOf(rParts.size, lParts.size)
-
-        for (i in 0 until maxLen) {
-            val r = if (i < rParts.size) rParts[i] else 0
-            val l = if (i < lParts.size) lParts[i] else 0
-            if (r > l) return true
-            if (r < l) return false
+    private fun fetchTextFromAllowedUrl(rawUrl: String): String {
+        return try {
+            var currentUrl = rawUrl
+            var connection: HttpURLConnection? = null
+            for (hop in 0 until 5) {
+                if (!isAllowedDownloadUrl(currentUrl)) return ""
+                val url = URL(currentUrl)
+                connection = (url.openConnection() as HttpURLConnection).apply {
+                    instanceFollowRedirects = false
+                    setRequestProperty("User-Agent", "VirtualCam-Android-Updater")
+                    connectTimeout = 8000
+                    readTimeout = 8000
+                }
+                val code = connection.responseCode
+                if (code == HttpURLConnection.HTTP_MOVED_PERM ||
+                    code == HttpURLConnection.HTTP_MOVED_TEMP ||
+                    code == 307 || code == 308
+                ) {
+                    currentUrl = connection.getHeaderField("Location") ?: return ""
+                    connection.disconnect()
+                } else {
+                    break
+                }
+            }
+            if (connection == null || connection.responseCode != 200) return ""
+            connection.inputStream.bufferedReader().use { it.readText() }.also { connection.disconnect() }
+        } catch (_: Exception) {
+            ""
         }
-        return false
     }
 }

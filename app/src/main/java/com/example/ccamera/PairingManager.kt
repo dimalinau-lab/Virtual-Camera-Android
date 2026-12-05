@@ -89,4 +89,31 @@ object PairingManager {
             editor.apply()
         }
     }
+
+    data class PairedClientEntry(val clientId: String, val token: String)
+
+    fun getPairedClients(context: Context): List<PairedClientEntry> {
+        val prefs = context.getSharedPreferences("vcam_paired_clients", Context.MODE_PRIVATE)
+        return prefs.all.entries.mapNotNull { (key, value) ->
+            val tok = value as? String
+            if (tok.isNullOrBlank()) null else PairedClientEntry(key, tok)
+        }.sortedBy { it.clientId.lowercase() }
+    }
+
+    fun revokeClientById(context: Context, clientId: String) {
+        val prefs = context.getSharedPreferences("vcam_paired_clients", Context.MODE_PRIVATE)
+        val existingToken = prefs.getString(clientId, null)
+        if (!existingToken.isNullOrBlank()) {
+            ephemeralTokens.remove(existingToken)
+        }
+        prefs.edit().remove(clientId).apply()
+        Log.i(TAG, "Отозван доступ для клиента: $clientId")
+    }
+
+    fun revokeAllClients(context: Context) {
+        ephemeralTokens.clear()
+        val prefs = context.getSharedPreferences("vcam_paired_clients", Context.MODE_PRIVATE)
+        prefs.edit().clear().apply()
+        Log.i(TAG, "Отозван доступ для всех доверенных ПК")
+    }
 }

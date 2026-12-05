@@ -25,9 +25,9 @@ object LocaleHelper {
         val saved = getSavedLanguage(context)
         if (saved != "system" && saved.isNotBlank()) {
             return when (saved.lowercase()) {
-                "ru" -> Locale("ru")
-                "uk" -> Locale("uk")
-                else -> Locale("en")
+                "ru" -> Locale.forLanguageTag("ru")
+                "uk" -> Locale.forLanguageTag("uk")
+                else -> Locale.forLanguageTag("en")
             }
         }
 
@@ -40,9 +40,9 @@ object LocaleHelper {
 
         val lang = sysLocale?.language?.lowercase() ?: "en"
         return when (lang) {
-            "ru" -> Locale("ru")
-            "uk" -> Locale("uk")
-            else -> Locale("en")
+            "ru" -> Locale.forLanguageTag("ru")
+            "uk" -> Locale.forLanguageTag("uk")
+            else -> Locale.forLanguageTag("en")
         }
     }
 

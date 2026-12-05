@@ -1,5 +1,6 @@
 package com.example.ccamera
 
+import android.content.Context
 import android.media.MediaCodec
 import android.media.MediaCodecInfo
 import android.media.MediaFormat
@@ -25,7 +26,8 @@ class RawH265Streamer(
     @Volatile private var height: Int = 720,
     bitRate: Int = 5_500_000,
     @Volatile var frameRate: Int = 60,
-    private val listener: StatusListener? = null
+    private val listener: StatusListener? = null,
+    private val context: Context? = null
 ) {
     interface StatusListener {
         fun onStatusChanged(status: String, isConnected: Boolean)
@@ -429,6 +431,10 @@ class RawH265Streamer(
                 while (isRunning.get()) {
                     try {
                         val socket = ss.accept()
+                        if (!StreamAuthHelper.authenticateClientSocket(context ?: PairingManager.appContext, socket)) {
+                            try { socket.close() } catch (_: Exception) {}
+                            continue
+                        }
                         socket.tcpNoDelay = true // Отключаем задержку Nagle для мгновенной отправки
                         socket.keepAlive = true
                         socket.trafficClass = 0x10 // IPTOS_LOWDELAY для приоритетной сетевой отправки

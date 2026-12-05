@@ -66,5 +66,27 @@
     <string name="action_camera">Камера</string>
     <string name="action_mic">Мікрофон</string>
     <string name="action_close">Закрити</string>
+
+    <!-- Безпека Wi-Fi потоку -->
+    <string name="security_badge_strict">STRICT</string>
+    <string name="security_badge_compat">OPEN</string>
+    <string name="security_dialog_title">Безпека Wi-Fi потоку</string>
+    <string name="security_strict_desc">Вимагати токен сполучення MCAUTH для відео та аудіо TCP-портів.\n\nПоточний режим: %1$s</string>
+    <string name="security_mode_strict">Суворий (лише з токеном)</string>
+    <string name="security_mode_compat">Сумісний (legacy fallback)</string>
+    <string name="security_enable_strict">Увімкнути суворий</string>
+    <string name="security_disable_strict">Дозволити legacy</string>
+    <string name="security_toast_strict_on">Сувора авторизація Wi-Fi: УВІМК</string>
+    <string name="security_toast_strict_off">Сувора авторизація Wi-Fi: ВИМК (legacy)</string>
+    <string name="status_streaming_info">Трансляція • %1$dp %2$d FPS</string>
+    <string name="paired_pcs_button">Довірені ПК (%1$d)</string>
+    <string name="paired_pcs_title">Довірені ПК (%1$d)</string>
+    <string name="paired_pcs_empty">Збережених довірених ПК немає</string>
+    <string name="paired_pc_revoke_title">Відкликати доступ ПК?</string>
+    <string name="paired_pc_revoke_msg">Видалити \"%1$s\" зі списку довірених? Наступного разу знадобиться підтвердження.</string>
+    <string name="paired_pc_revoke_action">Відкликати</string>
+    <string name="paired_pc_revoke_all">Скинути всі</string>
+    <string name="paired_pc_revoked_toast">Доступ відкликано: %1$s</string>
+    <string name="paired_pc_revoked_all_toast">Усі довірені ПК скинуто</string>
 </resources>
 
