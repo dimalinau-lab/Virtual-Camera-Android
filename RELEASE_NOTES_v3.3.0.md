@@ -17,4 +17,4 @@
 
 | Artifact Name | Platform | Size | SHA-256 Checksum |
 | :--- | :--- | :--- | :--- |
-| `VirtualCam-v3.3.0.apk` | Android 8.0+ | 6,056,523 B | `91bb210822ac6514e3d4dca93d6a75bbac7fb5d8b9096b45242425d34e693325` |
+| `VirtualCam-v3.3.0.apk` | Android 8.0+ | 6,056,523 B | `cf3fbe531eeb159d10b53d00359f2314610ccaad050646a1c8ae8379f8aa0b71` |
