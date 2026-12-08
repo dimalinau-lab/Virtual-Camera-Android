@@ -249,6 +249,7 @@ class CameraGlRenderer(
     }
 
     private fun drawFrame() {
+        if (!isRunning) return
         val st = surfaceTexture ?: return
         val codecWin = codecWindowSurface ?: return
 
@@ -375,16 +376,12 @@ class CameraGlRenderer(
     fun release() {
         isRunning = false
         val releaseLock = Object()
+        var released = false
 
         glHandler.post {
             synchronized(releaseLock) {
                 try {
-                    previewWindowSurface?.release()
-                    previewWindowSurface = null
-                    codecWindowSurface?.release()
-                    codecWindowSurface = null
-                    lastPresentationTimeNs = 0L
-
+                    codecWindowSurface?.makeCurrent()
                     if (textureId != 0) {
                         GLES20.glDeleteTextures(1, intArrayOf(textureId), 0)
                         textureId = 0
@@ -393,6 +390,12 @@ class CameraGlRenderer(
                         GLES20.glDeleteProgram(programId)
                         programId = 0
                     }
+
+                    previewWindowSurface?.release()
+                    previewWindowSurface = null
+                    codecWindowSurface?.release()
+                    codecWindowSurface = null
+                    lastPresentationTimeNs = 0L
 
                     cameraSurface?.release()
                     cameraSurface = null
@@ -405,13 +408,20 @@ class CameraGlRenderer(
                 } catch (e: Exception) {
                     Log.e(TAG, "Ошибка при освобождении GL ресурсов", e)
                 } finally {
+                    released = true
                     releaseLock.notifyAll()
                 }
             }
         }
 
         synchronized(releaseLock) {
-            releaseLock.wait(1000)
+            if (!released) {
+                try {
+                    releaseLock.wait(1000)
+                } catch (_: InterruptedException) {
+                    Thread.currentThread().interrupt()
+                }
+            }
         }
 
         glThread.quitSafely()

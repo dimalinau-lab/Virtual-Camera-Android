@@ -5,15 +5,11 @@
 -->
 <data-extraction-rules>
     <cloud-backup>
-        <!-- TODO: Use <include> and <exclude> to control what is backed up.
-        <include .../>
-        <exclude .../>
-        -->
+        <exclude domain="sharedpref" path="vcam_paired_clients.xml" />
+        <exclude domain="sharedpref" path="vcam_pc_wake.xml" />
     </cloud-backup>
-    <!--
     <device-transfer>
-        <include .../>
-        <exclude .../>
+        <exclude domain="sharedpref" path="vcam_paired_clients.xml" />
+        <exclude domain="sharedpref" path="vcam_pc_wake.xml" />
     </device-transfer>
-    -->
 </data-extraction-rules>

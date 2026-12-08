@@ -66,6 +66,8 @@ class RawH265Streamer(
     private var clientSocket: Socket? = null
     @Volatile
     private var dataOutputStream: DataOutputStream? = null
+    @Volatile
+    private var activeCrypto: StreamCrypto? = null
 
     private val isRunning = AtomicBoolean(false)
     private val isConnected = AtomicBoolean(false)
@@ -244,15 +246,18 @@ class RawH265Streamer(
     fun updateBitrate(newBitrate: Int) {
         this.bitRate = newBitrate
         this.nominalBitrate = maxOf(this.nominalBitrate, newBitrate)
-        try {
-            val params = Bundle().apply {
-                putInt(MediaCodec.PARAMETER_KEY_VIDEO_BITRATE, newBitrate)
+        synchronized(codecLock) {
+            if (isReinitInProgress || !isRunning.get()) return
+            val codec = mediaCodec ?: return
+            try {
+                val params = Bundle().apply {
+                    putInt(MediaCodec.PARAMETER_KEY_VIDEO_BITRATE, newBitrate)
+                }
+                codec.setParameters(params)
+                Log.i(TAG, "Битрейт динамически обновлен: $newBitrate bps")
+            } catch (e: Exception) {
+                Log.e(TAG, "Ошибка динамической смены битрейта", e)
             }
-            mediaCodec?.setParameters(params)
-            Log.i("ROUTING_DEBUG", "Битрейт динамически изменен на: $newBitrate bps")
-            Log.i(TAG, "Битрейт динамически обновлен: $newBitrate bps")
-        } catch (e: Exception) {
-            Log.e("ROUTING_DEBUG", "Ошибка динамической смены битрейта", e)
         }
     }
 
@@ -431,7 +436,11 @@ class RawH265Streamer(
                 while (isRunning.get()) {
                     try {
                         val socket = ss.accept()
-                        if (!StreamAuthHelper.authenticateClientSocket(context ?: PairingManager.appContext, socket)) {
+                        val (authOk, authToken) = StreamAuthHelper.authenticateClientSocketWithToken(
+                            context ?: PairingManager.appContext,
+                            socket
+                        )
+                        if (!authOk) {
                             try { socket.close() } catch (_: Exception) {}
                             continue
                         }
@@ -446,6 +455,7 @@ class RawH265Streamer(
                             clientSocket = socket
                             stream = DataOutputStream(java.io.BufferedOutputStream(socket.getOutputStream(), 64 * 1024))
                             dataOutputStream = stream
+                            activeCrypto = if (!authToken.isNullOrBlank()) StreamCrypto(authToken) else null
                             isConnected.set(true)
                             isPaused = false
                         }
@@ -498,15 +508,18 @@ class RawH265Streamer(
     }
 
     fun requestKeyFrame() {
-        try {
-            val params = Bundle().apply {
-                putInt(MediaCodec.PARAMETER_KEY_REQUEST_SYNC_FRAME, 0)
+        synchronized(codecLock) {
+            if (isReinitInProgress || !isRunning.get()) return
+            val codec = mediaCodec ?: return
+            try {
+                val params = Bundle().apply {
+                    putInt(MediaCodec.PARAMETER_KEY_REQUEST_SYNC_FRAME, 0)
+                }
+                codec.setParameters(params)
+                Log.i(TAG, "Запрошен ключевой кадр (IDR / Sync Frame)")
+            } catch (e: Exception) {
+                Log.e(TAG, "Ошибка запроса ключевого кадра", e)
             }
-            mediaCodec?.setParameters(params)
-            Log.i("ROUTING_DEBUG", "Запрошен ключевой кадр (IDR / Key-frame) для нового клиента")
-            Log.i(TAG, "Запрошен ключевой кадр (IDR / Sync Frame)")
-        } catch (e: Exception) {
-            Log.e("ROUTING_DEBUG", "Ошибка запроса ключевого кадра", e)
         }
     }
 
@@ -516,6 +529,9 @@ class RawH265Streamer(
             val header = ByteArray(16)
             header[0] = 0x4D.toByte() // 'M'
             header[1] = 0x43.toByte() // 'C'
+            val txScratch = ByteArray(128 * 1024 + 16)
+            txScratch[0] = 0x4D.toByte()
+            txScratch[1] = 0x43.toByte()
 
             var lastPacketSentMs = SystemClock.elapsedRealtime()
             while (isRunning.get()) {
@@ -546,14 +562,18 @@ class RawH265Streamer(
                         continue
                     }
 
-                    header[2] = pkt.type
-                    header[3] = pkt.flags
+                    val crypto = activeCrypto
+                    val rawLen = pkt.size
+                    val shouldEncrypt = crypto != null && rawLen > 0 && pkt.type != PKT_PING && pkt.type != PKT_AUDIO_CONFIG
+                    val outLen = if (shouldEncrypt) rawLen + StreamCrypto.OVERHEAD else rawLen
 
-                    val len = pkt.size
-                    header[4] = ((len ushr 24) and 0xFF).toByte()
-                    header[5] = ((len ushr 16) and 0xFF).toByte()
-                    header[6] = ((len ushr 8) and 0xFF).toByte()
-                    header[7] = (len and 0xFF).toByte()
+                    header[2] = pkt.type
+                    header[3] = if (shouldEncrypt) (pkt.flags.toInt() or StreamCrypto.MC_FLAG_ENCRYPTED).toByte() else pkt.flags
+
+                    header[4] = ((outLen ushr 24) and 0xFF).toByte()
+                    header[5] = ((outLen ushr 16) and 0xFF).toByte()
+                    header[6] = ((outLen ushr 8) and 0xFF).toByte()
+                    header[7] = (outLen and 0xFF).toByte()
 
                     val pts = pkt.ptsUs
                     header[8] = ((pts ushr 56) and 0xFF).toByte()
@@ -565,9 +585,18 @@ class RawH265Streamer(
                     header[14] = ((pts ushr 8) and 0xFF).toByte()
                     header[15] = (pts and 0xFF).toByte()
 
-                    stream.write(header, 0, 16)
-                    if (len > 0) {
-                        stream.write(pkt.data, 0, len)
+                    val payloadBytes = if (shouldEncrypt) crypto!!.encrypt(pkt.data, rawLen, header) else pkt.data
+                    val payloadLen = if (shouldEncrypt) payloadBytes.size else rawLen
+
+                    if (payloadLen in 1..(txScratch.size - 16)) {
+                        System.arraycopy(header, 2, txScratch, 2, 14)
+                        System.arraycopy(payloadBytes, 0, txScratch, 16, payloadLen)
+                        stream.write(txScratch, 0, 16 + payloadLen)
+                    } else {
+                        stream.write(header, 0, 16)
+                        if (payloadLen > 0) {
+                            stream.write(payloadBytes, 0, payloadLen)
+                        }
                     }
                     if (pkt.isVideo || packetQueue.isEmpty()) {
                         stream.flush()
@@ -607,7 +636,7 @@ class RawH265Streamer(
                 try {
                     synchronized(codecLock) {
                         if (mediaCodec !== codec || isReinitInProgress) return@synchronized
-                        var outputBufferIndex = codec.dequeueOutputBuffer(bufferInfo, 5_000L)
+                        var outputBufferIndex = codec.dequeueOutputBuffer(bufferInfo, 1_500L)
                         while (outputBufferIndex >= 0) {
                             val outputBuffer = codec.getOutputBuffer(outputBufferIndex)
                             if (outputBuffer != null && bufferInfo.size > 0) {
@@ -684,23 +713,30 @@ class RawH265Streamer(
         } catch (_: Exception) {}
         serverSocket = null
 
-        // ОБЯЗАТЕЛЬНО явно освобождаем inputSurface перед остановкой и освобождением кодека!
-        try {
-            inputSurface?.release()
-        } catch (_: Exception) {}
-        inputSurface = null
-
-        try {
-            mediaCodec?.stop()
-        } catch (_: Exception) {}
-        try {
-            mediaCodec?.release()
-        } catch (_: Exception) {}
-        mediaCodec = null
-
         serverExecutor.shutdownNow()
         codecExecutor.shutdownNow()
         networkExecutor.shutdownNow()
+        try {
+            codecExecutor.awaitTermination(300, java.util.concurrent.TimeUnit.MILLISECONDS)
+        } catch (_: InterruptedException) {
+            Thread.currentThread().interrupt()
+        }
+
+        // ОБЯЗАТЕЛЬНО освобождаем inputSurface и MediaCodec под codecLock, чтобы исключить гонку с codecLoop/reinit!
+        synchronized(codecLock) {
+            try {
+                inputSurface?.release()
+            } catch (_: Exception) {}
+            inputSurface = null
+
+            try {
+                mediaCodec?.stop()
+            } catch (_: Exception) {}
+            try {
+                mediaCodec?.release()
+            } catch (_: Exception) {}
+            mediaCodec = null
+        }
 
         Log.i(TAG, "RawH265Streamer остановлен, inputSurface и MediaCodec полностью освобождены")
     }

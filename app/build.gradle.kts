@@ -10,16 +10,34 @@ android {
         applicationId = "com.samsung.android.ruler"
         minSdk = 26
         targetSdk = 35
-        versionCode = 320
-        versionName = "3.2.0"
+        versionCode = 330
+        versionName = "3.3.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+    }
+
+    signingConfigs {
+        create("release") {
+            val ksPath = System.getenv("VCAM_KEYSTORE_PATH") ?: (project.findProperty("VCAM_KEYSTORE_PATH") as String?)
+            if (!ksPath.isNullOrBlank()) {
+                storeFile = file(ksPath)
+                storePassword = System.getenv("VCAM_KEYSTORE_PASSWORD") ?: (project.findProperty("VCAM_KEYSTORE_PASSWORD") as String?)
+                keyAlias = System.getenv("VCAM_KEY_ALIAS") ?: (project.findProperty("VCAM_KEY_ALIAS") as String?)
+                keyPassword = System.getenv("VCAM_KEY_PASSWORD") ?: (project.findProperty("VCAM_KEY_PASSWORD") as String?)
+            }
+        }
     }
 
     buildTypes {
         release {
             isMinifyEnabled = false
-            signingConfig = signingConfigs.getByName("debug")
+            val hasReleaseKeystore = !System.getenv("VCAM_KEYSTORE_PATH").isNullOrBlank() ||
+                !(project.findProperty("VCAM_KEYSTORE_PATH") as String?).isNullOrBlank()
+            if (hasReleaseKeystore) {
+                signingConfig = signingConfigs.getByName("release")
+            } else {
+                signingConfig = signingConfigs.getByName("debug")
+            }
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"

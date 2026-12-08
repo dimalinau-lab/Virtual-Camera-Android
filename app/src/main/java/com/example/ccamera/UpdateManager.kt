@@ -243,7 +243,12 @@ class UpdateManager(private val context: Context) {
                 }
 
                 val updatesDir = File(context.cacheDir, "updates").apply { mkdirs() }
-                val targetFile = File(updatesDir, "VirtualCam-v${updateInfo.latestVersion}.apk")
+                val safeVersion = updateInfo.latestVersion.replace(Regex("[^0-9A-Za-z._-]"), "_")
+                val targetFile = File(updatesDir, "VirtualCam-v$safeVersion.apk")
+                if (!targetFile.canonicalPath.startsWith(updatesDir.canonicalPath + File.separator)) {
+                    withContext(Dispatchers.Main) { onError("Недопустимое имя файла обновления") }
+                    return@launch
+                }
                 if (targetFile.exists()) {
                     targetFile.delete()
                 }
@@ -319,13 +324,17 @@ class UpdateManager(private val context: Context) {
                     return@launch
                 }
 
-                if (updateInfo.expectedSha256.isNotBlank()) {
-                    val actualSha = computeSha256(targetFile)
-                    if (actualSha.isBlank() || !actualSha.equals(updateInfo.expectedSha256, ignoreCase = true)) {
-                        targetFile.delete()
-                        withContext(Dispatchers.Main) { onError("Ошибка проверки SHA-256 контрольной суммы APK") }
-                        return@launch
-                    }
+                if (updateInfo.expectedSha256.isBlank()) {
+                    targetFile.delete()
+                    withContext(Dispatchers.Main) { onError("В релизе отсутствует обязательная контрольная сумма SHA-256") }
+                    return@launch
+                }
+
+                val actualSha = computeSha256(targetFile)
+                if (actualSha.isBlank() || !actualSha.equals(updateInfo.expectedSha256, ignoreCase = true)) {
+                    targetFile.delete()
+                    withContext(Dispatchers.Main) { onError("Ошибка проверки SHA-256 контрольной суммы APK") }
+                    return@launch
                 }
 
                 if (!verifyApkPackageAndSignature(targetFile)) {

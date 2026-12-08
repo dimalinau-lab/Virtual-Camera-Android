@@ -143,20 +143,27 @@ class FloatingCameraService : Service(),
 
     private fun checkHeatGuard(tempC: Float) {
         if (tempC <= 0f) return
-        if (tempC >= 43.5f && !isHeatThrottled) {
+        if (tempC >= 42.0f && !isHeatThrottled) {
             isHeatThrottled = true
             preHeatFps = targetFps
             preHeatBitrate = targetBitrate
-            Log.w(TAG, "[HEAT GUARD] Перегрев батареи: ${tempC}°C >= 43.5°C! Включение термозащиты (FPS -> 30, Bitrate -> 6 Mbps)")
+            Log.w(TAG, "[HEAT GUARD] Перегрев батареи: ${tempC}°C >= 42.0°C! Включение термозащиты (Blackout + FPS -> 30, Bitrate -> 6 Mbps)")
+            setBlackoutEnabled(true)
             val newFps = minOf(targetFps, 30)
             val newBitrate = minOf(targetBitrate, 6_000_000)
             if (newFps != targetFps || newBitrate != targetBitrate) {
                 applyStreamConfig(if (targetWidth >= 1920) "1080p" else "720p", newFps, newBitrate, persist = false)
             }
-        } else if (tempC <= 40.5f && isHeatThrottled) {
+            val tempRounded = String.format(java.util.Locale.US, "%.1f", tempC)
+            streamer?.enqueueStatus("{\"thermal_guard\":true,\"temp_c\":$tempRounded}")
+            updateNotification("Термозащита: ${tempRounded}°C (30 FPS, Blackout)")
+        } else if (tempC <= 39.0f && isHeatThrottled) {
             isHeatThrottled = false
-            Log.i(TAG, "[HEAT GUARD] Температура нормализована: ${tempC}°C <= 40.5°C. Восстановление исходных параметров: $preHeatFps FPS, $preHeatBitrate bps")
+            Log.i(TAG, "[HEAT GUARD] Температура нормализована: ${tempC}°C <= 39.0°C. Восстановление: $preHeatFps FPS, $preHeatBitrate bps")
             applyStreamConfig(if (targetWidth >= 1920) "1080p" else "720p", preHeatFps, preHeatBitrate, persist = false)
+            val tempRounded = String.format(java.util.Locale.US, "%.1f", tempC)
+            streamer?.enqueueStatus("{\"thermal_guard\":false,\"temp_c\":$tempRounded}")
+            updateNotification(getNotificationStatusText())
         }
     }
     private var currentOrientationMode: String = "auto"
@@ -365,11 +372,17 @@ class FloatingCameraService : Service(),
         lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_RESUME)
 
         initControllersIfNeeded()
-        startForegroundWithStatus(getNotificationStatusText())
+        if (ContextCompat.checkSelfPermission(this, android.Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
+            try {
+                startForegroundWithStatus(getNotificationStatusText())
+            } catch (e: Exception) {
+                Log.w(TAG, "Отложенный startForeground до onStartCommand: ${e.message}")
+            }
+        }
         registerReceiver(heatGuardReceiver, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
         startOrientationDetection()
 
-        Log.i(TAG, "FloatingCameraService создан, UDP маяк и Foreground запущены")
+        Log.i(TAG, "FloatingCameraService создан")
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -382,14 +395,14 @@ class FloatingCameraService : Service(),
             ACTION_FLIP_CAMERA -> {
                 Log.i(TAG, "Получен запрос смены камеры из Notification/PiP")
                 switchCamera()
-                return START_STICKY
+                return START_NOT_STICKY
             }
             ACTION_TOGGLE_MIC -> {
                 Log.i(TAG, "Получен запрос переключения микрофона из Notification/PiP")
                 val isMuted = toggleMicMute()
                 overlayController?.setMicMuted(isMuted)
                 updateNotification(getNotificationStatusText())
-                return START_STICKY
+                return START_NOT_STICKY
             }
         }
 
@@ -403,12 +416,14 @@ class FloatingCameraService : Service(),
         try {
             startForegroundWithStatus(getNotificationStatusText())
         } catch (e: Exception) {
-            Log.e(TAG, "Ошибка startForegroundWithStatus в onStartCommand", e)
+            Log.e(TAG, "Ошибка startForegroundWithStatus в onStartCommand -> остановка сервиса", e)
+            stopSelf()
+            return START_NOT_STICKY
         }
 
         initControllersIfNeeded()
         startCameraOnce()
-        return START_STICKY
+        return START_NOT_STICKY
     }
 
     fun stopSelfGracefully() {
@@ -594,11 +609,20 @@ class FloatingCameraService : Service(),
         val notification = buildNotificationBuilder(statusText).build()
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            val hasMicPerm = ContextCompat.checkSelfPermission(
+                this,
+                android.Manifest.permission.RECORD_AUDIO
+            ) == PackageManager.PERMISSION_GRANTED
+            val fgsType = if (hasMicPerm) {
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+            } else {
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA
+            }
             ServiceCompat.startForeground(
                 this,
                 NOTIFICATION_ID,
                 notification,
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+                fgsType
             )
         } else {
             startForeground(NOTIFICATION_ID, notification)
@@ -841,7 +865,7 @@ class FloatingCameraService : Service(),
         }
     }
 
-    fun closeCameraSync() {
+    fun closeCameraSync(resetBusy: Boolean = true) {
         Log.i("ROUTING_DEBUG", "closeCameraSync: закрытие сессии и устройства Camera2")
         try {
             cameraCaptureSession?.close()
@@ -858,7 +882,9 @@ class FloatingCameraService : Service(),
         } catch (_: Exception) {}
         glRenderer = null
 
-        isCameraBusy = false
+        if (resetBusy) {
+            isCameraBusy = false
+        }
     }
 
     private fun bindCamera() {
@@ -873,7 +899,7 @@ class FloatingCameraService : Service(),
             }
 
             try {
-                closeCameraSync()
+                closeCameraSync(resetBusy = false)
 
                 val activeStreamer = streamer ?: RawH265Streamer(
                     port = 8554,
@@ -1314,7 +1340,7 @@ class FloatingCameraService : Service(),
                         streamer?.enqueueStatus(statusJson)
                         streamer?.requestSyncFrame()
                         if (wasSwitching) {
-                            getCameraHandler().postDelayed({ streamer?.requestSyncFrame() }, 80)
+                            getCameraHandler().postDelayed({ streamer?.requestSyncFrame() }, 35)
                             isSwitching = false
                         }
                         notifyStatusUpdated()
@@ -1332,7 +1358,7 @@ class FloatingCameraService : Service(),
                         highSpeedFallbackTried = true
                         val cam = cameraDevice
                         if (cam != null) {
-                            getCameraHandler().postDelayed({ startCamera2Session(cam) }, 150)
+                            getCameraHandler().postDelayed({ startCamera2Session(cam) }, 50)
                         }
                         return
                     }
@@ -1341,7 +1367,7 @@ class FloatingCameraService : Service(),
                         activePhysicalCameraId = null
                         val cam = cameraDevice
                         if (cam != null) {
-                            getCameraHandler().postDelayed({ startCamera2Session(cam) }, 200)
+                            getCameraHandler().postDelayed({ startCamera2Session(cam) }, 60)
                         }
                     }
                 }
@@ -1673,6 +1699,11 @@ class FloatingCameraService : Service(),
                 "set_stabilization" -> {
                     val enabled = params.optBoolean("enabled", !isStabilization)
                     setStabilizationEnabled(enabled)
+                }
+                "set_bitrate" -> {
+                    val bps = params.optInt("bitrate", targetBitrate).coerceIn(1_500_000, 20_000_000)
+                    targetBitrate = bps
+                    streamer?.updateBitrate(bps)
                 }
                 "set_camera_unit" -> {
                     val unitId = params.optString("id", "")
@@ -2131,7 +2162,7 @@ class FloatingCameraService : Service(),
         getCameraHandler().post {
             try {
                 applyManualControlsToBuilder(builder)
-                session.setRepeatingRequest(builder.build(), null, getCameraHandler())
+                session.setRepeatingRequest(builder.build(), cameraCaptureCallback, getCameraHandler())
                 Log.i("ROUTING_DEBUG", "Manual controls applied: AE=$isManualExposure, ISO=$currentIso, expNs=$currentExposureTimeNs, AF=$isManualFocus, focusDist=$currentFocusDistance, awb=$currentAwbMode")
             } catch (e: Exception) {
                 Log.e("ROUTING_DEBUG", "applyManualControlsToSession error: ", e)

@@ -5,6 +5,7 @@ import android.util.Log
 import java.io.ByteArrayOutputStream
 import java.net.Socket
 import java.net.SocketTimeoutException
+import java.security.MessageDigest
 
 object StreamAuthHelper {
     private const val TAG = "StreamAuthHelper"
@@ -13,9 +14,9 @@ object StreamAuthHelper {
     private const val MAX_LINE_BYTES = 256
 
     fun isLegacyTcpAllowed(context: Context?): Boolean {
-        if (context == null) return true
+        if (context == null) return false
         val prefs = context.getSharedPreferences("vcam_prefs", Context.MODE_PRIVATE)
-        return prefs.getBoolean("allow_legacy_tcp", true)
+        return prefs.getBoolean("allow_legacy_tcp", false)
     }
 
     fun setLegacyTcpAllowed(context: Context, allowed: Boolean) {
@@ -29,13 +30,25 @@ object StreamAuthHelper {
         if (PairingManager.isEphemeralTokenValid(token)) return true
         if (context == null) return false
         val prefs = context.getSharedPreferences("vcam_paired_clients", Context.MODE_PRIVATE)
-        return prefs.all.values.contains(token)
+        val tokenBytes = token.toByteArray(Charsets.UTF_8)
+        var matched = false
+        for (value in prefs.all.values) {
+            val stored = value as? String ?: continue
+            if (MessageDigest.isEqual(tokenBytes, stored.toByteArray(Charsets.UTF_8))) {
+                matched = true
+            }
+        }
+        return matched
     }
 
     fun authenticateClientSocket(context: Context?, socket: Socket): Boolean {
+        return authenticateClientSocketWithToken(context, socket).first
+    }
+
+    fun authenticateClientSocketWithToken(context: Context?, socket: Socket): Pair<Boolean, String?> {
         val remoteAddr = socket.inetAddress
         if (remoteAddr != null && remoteAddr.isLoopbackAddress) {
-            return true
+            return Pair(true, null)
         }
 
         val allowLegacy = isLegacyTcpAllowed(context)
@@ -47,7 +60,7 @@ object StreamAuthHelper {
             while (baos.size() < MAX_LINE_BYTES) {
                 val b = input.read()
                 if (b == -1) {
-                    return false
+                    return Pair(false, null)
                 }
                 if (b == '\n'.code) {
                     break
@@ -59,24 +72,24 @@ object StreamAuthHelper {
             val line = baos.toString(Charsets.UTF_8.name())
             if (!line.startsWith(AUTH_PREFIX)) {
                 Log.w(TAG, "Отклонено TCP-подключение без корректного MCAUTH от ${socket.remoteSocketAddress}")
-                return false
+                return Pair(false, null)
             }
             val token = line.substring(AUTH_PREFIX.length).trim()
             val ok = isTokenValid(context, token)
             if (!ok) {
                 Log.w(TAG, "Отклонено TCP-подключение с недействительным токеном от ${socket.remoteSocketAddress}")
             }
-            return ok
+            return Pair(ok, if (ok) token else null)
         } catch (_: SocketTimeoutException) {
             if (baos.size() == 0 && allowLegacy) {
                 Log.i(TAG, "Legacy TCP handshake fallback разрешён для ${socket.remoteSocketAddress}")
-                return true
+                return Pair(true, null)
             }
             Log.w(TAG, "Таймаут TCP handshake от ${socket.remoteSocketAddress}")
-            return false
+            return Pair(false, null)
         } catch (e: Exception) {
             Log.w(TAG, "Ошибка TCP handshake: ${e.message}")
-            return false
+            return Pair(false, null)
         } finally {
             try {
                 socket.soTimeout = prevTimeout

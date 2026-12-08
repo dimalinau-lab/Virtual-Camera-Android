@@ -179,7 +179,7 @@ class AudioStreamer(
                         // Мультиплексированная отправка с точным аппаратным PTS (Zero-Drift Lip-Sync)
                         val sink = audioSink
                         if (sink != null) {
-                            sink.invoke(buffer.copyOf(bytesRead), bytesRead, ptsUs)
+                            sink.invoke(buffer, bytesRead, ptsUs)
                         } else {
                             // Legacy fallback сокет (если мультиплексирование не активно)
                             val stream = outStream
@@ -289,9 +289,11 @@ class AudioStreamer(
     fun stop() {
         if (!isRunning.getAndSet(false)) return
 
-        try {
-            audioRecord?.stop()
-        } catch (_: Exception) {}
+        synchronized(recordLock) {
+            try {
+                audioRecord?.stop()
+            } catch (_: Exception) {}
+        }
         disconnectClientInternal()
 
         try {

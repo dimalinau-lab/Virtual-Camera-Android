@@ -123,6 +123,7 @@ class OverlayController(
         }
         try {
             mainHandler.removeCallbacks(autoHideRunnable)
+            textureView?.surfaceTextureListener = null
             surface?.release()
             surface = null
             listener?.onSurfaceDestroyed()

@@ -114,11 +114,10 @@ object PcWakeManager {
 
             // Проверяем, есть ли сопряжение с данным ПК
             val pairedPrefs = context.getSharedPreferences("vcam_paired_clients", Context.MODE_PRIVATE)
-            val allTokens = pairedPrefs.all.values
-            val authToken = allTokens.firstOrNull() as? String ?: ""
+            val hasPairedClients = pairedPrefs.all.isNotEmpty()
 
             // Если данных ПК нет или устройство забыто, авто-пробуждение не отправляется
-            if (cachedMac.isBlank() && cachedIp.isBlank()) {
+            if ((cachedMac.isBlank() && cachedIp.isBlank()) || !hasPairedClients) {
                 Log.d(TAG, "Авто-пробуждение пропущено: устройство не привязано к ПК")
                 return@thread
             }
@@ -128,12 +127,12 @@ object PcWakeManager {
                 sendWakeOnLan(cachedMac)
             }
 
-            // 2. Пытаемся разбудить по USB через ADB Reverse (http://127.0.0.1:8000/api/wake)
-            var awakened = trySendWakeHttp("http://127.0.0.1:8000/api/wake", "usb", authToken, context)
+            // 2. Пытаемся разбудить по USB через ADB Reverse (только локальный loopback, без утечки токена в LAN)
+            var awakened = trySendWakeHttp("http://127.0.0.1:8000/api/wake", "usb", context)
 
-            // 3. Если USB не ответил и сохранен IP ПК в сети Wi-Fi, шлем запрос по Wi-Fi
-            if (!awakened && cachedIp.isNotBlank()) {
-                awakened = trySendWakeHttp("http://$cachedIp:8000/api/wake", "wifi", authToken, context)
+            // 3. По Wi-Fi wake отправляем только на приватный RFC1918 LAN IP и НИКОГДА не передаем auth_token в открытом HTTP
+            if (!awakened && isPrivateLanIp(cachedIp)) {
+                awakened = trySendWakeHttp("http://$cachedIp:8000/api/wake", "wifi", context)
             }
 
             if (awakened) {
@@ -144,10 +143,19 @@ object PcWakeManager {
         }
     }
 
-    private fun trySendWakeHttp(urlStr: String, mode: String, authToken: String, context: Context): Boolean {
+    private fun isPrivateLanIp(ip: String): Boolean {
+        val parts = ip.trim().split('.')
+        if (parts.size != 4) return false
+        val b = parts.map { it.toIntOrNull() ?: return false }
+        if (b.any { it !in 0..255 }) return false
+        return b[0] == 10 || (b[0] == 172 && b[1] in 16..31) || (b[0] == 192 && b[1] == 168)
+    }
+
+    private fun trySendWakeHttp(urlStr: String, mode: String, context: Context): Boolean {
+        var conn: HttpURLConnection? = null
         return try {
             val url = URL(urlStr)
-            val conn = (url.openConnection() as HttpURLConnection).apply {
+            conn = (url.openConnection() as HttpURLConnection).apply {
                 requestMethod = "POST"
                 connectTimeout = 800
                 readTimeout = 800
@@ -158,9 +166,6 @@ object PcWakeManager {
             val payload = JSONObject().apply {
                 put("mode", mode)
                 put("device_name", "${Build.MANUFACTURER} ${Build.MODEL}")
-                if (authToken.isNotBlank()) {
-                    put("auth_token", authToken)
-                }
             }.toString()
 
             conn.outputStream.use { os ->
@@ -173,14 +178,14 @@ object PcWakeManager {
                 val json = JSONObject(resp)
                 val mac = json.optString("mac", "")
                 savePcInfo(context, mac = mac, mode = mode)
-                conn.disconnect()
                 true
             } else {
-                conn.disconnect()
                 false
             }
         } catch (_: Exception) {
             false
+        } finally {
+            conn?.disconnect()
         }
     }
 }

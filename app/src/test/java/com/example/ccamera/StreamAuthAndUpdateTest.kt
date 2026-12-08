@@ -51,5 +51,30 @@ class StreamAuthAndUpdateTest {
         assertFalse(PairingManager.isEphemeralTokenValid("wrong"))
         PairingManager.ephemeralTokens["expired"] = System.currentTimeMillis() - 1000L
         assertFalse(PairingManager.isEphemeralTokenValid("expired"))
+        PairingManager.ephemeralTokens.clear()
+    }
+
+    @Test
+    fun streamCrypto_aes256GcmRoundTripAndTamperDetection() {
+        val crypto = StreamCrypto("test-pairing-token-1234567890")
+        val aad = "MC\u0002\u00070123456789ab".toByteArray(Charsets.UTF_8)
+        val plain = "Hello VirtualCam AES-256-GCM!".toByteArray(Charsets.UTF_8)
+
+        val enc = crypto.encrypt(plain, plain.size, aad)
+        assertEquals(plain.size + StreamCrypto.OVERHEAD, enc.size)
+
+        val dec = crypto.decrypt(enc, enc.size, aad)
+        assertEquals(String(plain, Charsets.UTF_8), String(dec, Charsets.UTF_8))
+
+        // Tamper 1 byte -> must throw AEADBadTagException
+        val tampered = enc.copyOf()
+        tampered[tampered.size - 1] = (tampered[tampered.size - 1].toInt() xor 0xFF).toByte()
+        var threw = false
+        try {
+            crypto.decrypt(tampered, tampered.size, aad)
+        } catch (_: Exception) {
+            threw = true
+        }
+        assertTrue(threw)
     }
 }

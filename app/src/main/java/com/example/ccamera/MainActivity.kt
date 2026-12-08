@@ -527,6 +527,7 @@ class MainActivity : AppCompatActivity() {
 
         // Автоматическое пробуждение / запуск VirtualCam на ПК (WoL / USB / Wi-Fi)
         PcWakeManager.wakePcOnLaunch(this)
+        QrPairingHelper.handleIntent(this, intent)
 
         // Адаптивные отступы Safe Area (Samsung Galaxy S22/S23/S24/Ultra, Dynamic AMOLED, punch-hole и скругления)
         ViewCompat.setOnApplyWindowInsetsListener(binding.root) { _, windowInsets ->
@@ -631,7 +632,7 @@ class MainActivity : AppCompatActivity() {
                 updateLensBar()
                 updateFlipCameraUI(service.currentCameraFacing == "front")
                 updateTorchUI(service.isTorchOn)
-            }, 650)
+            }, 280)
             Toast.makeText(this, if (isFront) getString(R.string.cam_front) else getString(R.string.cam_back), Toast.LENGTH_SHORT).show()
         }
 
@@ -711,9 +712,13 @@ class MainActivity : AppCompatActivity() {
             updateMuteButtonUI(isMuted)
         }
 
-        // Автообновление приложения
+        // Отложенная проверка обновлений (через 2.5 сек), чтобы не тормозить холодный старт камеры и UI
         updateManager = UpdateManager(this)
-        checkAppUpdates()
+        binding.root.postDelayed({
+            if (!isFinishing && !isDestroyed) {
+                checkAppUpdates()
+            }
+        }, 2500L)
 
         binding.btnDismissUpdate.setOnClickListener {
             binding.updateBanner.visibility = View.GONE
@@ -1345,6 +1350,12 @@ class MainActivity : AppCompatActivity() {
         updateSecurityChipUI()
     }
 
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        QrPairingHelper.handleIntent(this, intent)
+    }
+
     override fun onDestroy() {
         super.onDestroy()
         stopMotionSensor()
@@ -1354,6 +1365,7 @@ class MainActivity : AppCompatActivity() {
         } catch (_: Exception) {}
 
         if (isServiceBound) {
+            cameraService?.removeStatusListener(statusListener)
             cameraService?.setPreviewDisplaySurface(null)
             unbindService(serviceConnection)
             isServiceBound = false

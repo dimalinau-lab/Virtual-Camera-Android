@@ -123,15 +123,25 @@ class ControlServer(
         }
         val headerToken = session.headers["x-auth-token"] ?: ""
         val token = headerToken.ifBlank {
-            jsonObj?.optString("auth_token", "")
-                ?.ifBlank { parms["auth_token"]?.firstOrNull() ?: "" }
-                ?: (parms["auth_token"]?.firstOrNull() ?: "")
+            jsonObj?.optString("auth_token", "") ?: ""
         }
         if (token.isBlank()) return false
 
-        val prefs = context.getSharedPreferences("vcam_paired_clients", Context.MODE_PRIVATE)
-        if (prefs.all.values.contains(token)) return true
-        return PairingManager.isEphemeralTokenValid(token)
+        return StreamAuthHelper.isTokenValid(context, token)
+    }
+
+    private val pairRateLimitLock = Any()
+    private val lastPairAttemptByIp = HashMap<String, Long>()
+    private val PAIR_COOLDOWN_MS = 10_000L
+
+    private fun checkPairRateLimit(ip: String): Boolean {
+        val now = System.currentTimeMillis()
+        synchronized(pairRateLimitLock) {
+            val prev = lastPairAttemptByIp[ip] ?: 0L
+            if (now - prev < PAIR_COOLDOWN_MS) return false
+            lastPairAttemptByIp[ip] = now
+            return true
+        }
     }
 
     override fun serve(session: IHTTPSession): Response {
@@ -174,6 +184,13 @@ class ControlServer(
 
             when (uri) {
                 "/api/pair" -> {
+                    val remoteIp = session.remoteIpAddress ?: "unknown"
+                    if (!isLoopbackIp(remoteIp) && !checkPairRateLimit(remoteIp)) {
+                        return newJsonResponse(
+                            Response.Status.TOO_MANY_REQUESTS,
+                            "{\"status\":\"rate_limited\",\"message\":\"Please wait before retrying pairing\"}"
+                        )
+                    }
                     val clientId = jsonObj?.optString("client_id", "")?.ifBlank { null }
                         ?: parms["client_id"]?.firstOrNull()?.ifBlank { null }
                         ?: ""
@@ -228,18 +245,16 @@ class ControlServer(
                 }
                 "/api/connect" -> {
                     val remoteIp = session.remoteIpAddress ?: ""
-                    val isUsbLoopback = isLoopbackIp(remoteIp)
+                    val origin = session.headers["origin"]
+                    val referer = session.headers["referer"]
+                    val isUsbLoopback = isLoopbackIp(remoteIp) && origin.isNullOrBlank() && referer.isNullOrBlank()
                     val mode = if (isUsbLoopback) (jsonObj?.optString("mode", "usb") ?: queryMode ?: "usb") else "wifi"
                     val clientToken = (session.headers["x-auth-token"] ?: "").ifBlank {
-                        jsonObj?.optString("auth_token", "")?.ifBlank { parms["auth_token"]?.firstOrNull() ?: "" }
-                            ?: (parms["auth_token"]?.firstOrNull() ?: "")
+                        jsonObj?.optString("auth_token", "") ?: ""
                     }
 
-                    val prefs = context.getSharedPreferences("vcam_paired_clients", Context.MODE_PRIVATE)
-                    val allTokens = prefs.all.values
-                    val isPersistentAuthorized = clientToken.isNotBlank() && allTokens.contains(clientToken)
-                    val isEphemeralAuthorized = clientToken.isNotBlank() && PairingManager.isEphemeralTokenValid(clientToken)
-                    var isAuthorized = isPersistentAuthorized || isEphemeralAuthorized || isUsbLoopback
+                    val isTokenAuthorized = StreamAuthHelper.isTokenValid(context, clientToken)
+                    var isAuthorized = isTokenAuthorized || isUsbLoopback
                     var issuedToken = clientToken
 
                     if (!isAuthorized) {
@@ -259,6 +274,7 @@ class ControlServer(
                             when (decision) {
                                 PairingDecision.ALLOW_ALWAYS -> {
                                     val newToken = UUID.randomUUID().toString()
+                                    val prefs = context.getSharedPreferences("vcam_paired_clients", Context.MODE_PRIVATE)
                                     prefs.edit().putString(clientId, newToken).commit()
                                     issuedToken = newToken
                                     isAuthorized = true
@@ -287,7 +303,7 @@ class ControlServer(
                     }
 
                     val pcMac = jsonObj?.optString("pc_mac", "") ?: ""
-                    val pcIp = jsonObj?.optString("pc_ip", "")?.ifBlank { null } ?: remoteIp
+                    val pcIp = if (isUsbLoopback) "" else remoteIp
                     PcWakeManager.savePcInfo(context, mac = pcMac, ip = pcIp, mode = mode)
 
                     callback.onConnectRequested(mode)

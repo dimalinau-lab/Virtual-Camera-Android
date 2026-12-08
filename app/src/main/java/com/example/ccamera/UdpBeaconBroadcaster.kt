@@ -55,8 +55,17 @@ class UdpBeaconBroadcaster(private val deviceId: String) {
             put("stream_port", 8554)
         }.toString()
         val bytes = json.toByteArray()
+        val wakeBytes = JSONObject().apply {
+            put("service", "VirtualCamNative")
+            put("device_name", "${Build.MANUFACTURER} ${Build.MODEL}")
+            put("device_id", deviceId)
+            put("port", httpPort)
+            put("http_port", httpPort)
+            put("stream_port", 8554)
+            put("action", "wake")
+        }.toString().toByteArray()
 
-        // 1. Поток периодического широковещания (быстрый старт + subnet broadcast + auto-wake)
+        // 1. Поток периодического широковещания (быстрый старт + кэшированный subnet broadcast)
         broadcastThread = Thread {
             var socket: DatagramSocket? = null
             try {
@@ -65,30 +74,24 @@ class UdpBeaconBroadcaster(private val deviceId: String) {
                 activeBroadcastSocket = socket
 
                 var count = 0
+                var cachedBcastList: List<InetAddress> = emptyList()
+                var lastBcastRefreshMs = 0L
                 while (isRunning) {
-                    val bcastList = getBroadcastAddresses()
-                    val isWakeBurst = count < 10
-                    val currentJson = JSONObject().apply {
-                        put("service", "VirtualCamNative")
-                        put("device_name", "${Build.MANUFACTURER} ${Build.MODEL}")
-                        put("device_id", deviceId)
-                        put("port", httpPort)
-                        put("http_port", httpPort)
-                        put("stream_port", 8554)
-                        if (isWakeBurst) {
-                            put("action", "wake")
-                        }
-                    }.toString()
-                    val currentBytes = currentJson.toByteArray()
+                    val nowMs = System.currentTimeMillis()
+                    if (cachedBcastList.isEmpty() || nowMs - lastBcastRefreshMs > 15_000L) {
+                        cachedBcastList = getBroadcastAddresses()
+                        lastBcastRefreshMs = nowMs
+                    }
+                    val currentBytes = if (count < 10) wakeBytes else bytes
 
-                    for (bcast in bcastList) {
+                    for (bcast in cachedBcastList) {
                         try {
                             val packet = DatagramPacket(currentBytes, currentBytes.size, bcast, port)
                             socket.send(packet)
                         } catch (_: Exception) {}
                     }
                     count++
-                    val sleepMs = if (count < 10) 200L else 450L
+                    val sleepMs = if (count < 10) 200L else 1500L
                     try {
                         Thread.sleep(sleepMs)
                     } catch (_: InterruptedException) {

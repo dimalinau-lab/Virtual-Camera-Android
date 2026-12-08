@@ -56,10 +56,15 @@ class PairingRequestActivity : Activity() {
             }
 
         val dialog = builder.create()
+        activeDialog = dialog
         dialog.show()
     }
 
+    private var activeDialog: AlertDialog? = null
+
     override fun onDestroy() {
+        activeDialog?.dismiss()
+        activeDialog = null
         super.onDestroy()
         if (!decisionSubmitted && !isChangingConfigurations) {
             decisionSubmitted = true

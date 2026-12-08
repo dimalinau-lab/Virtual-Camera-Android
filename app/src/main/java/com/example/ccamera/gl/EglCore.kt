@@ -154,8 +154,7 @@ class EglCore(
 
     protected fun finalize() {
         if (eglDisplay !== EGL14.EGL_NO_DISPLAY) {
-            Log.w(TAG, "WARNING: EglCore was not explicitly released before garbage collection")
-            release()
+            Log.w(TAG, "WARNING: EglCore was not explicitly released before garbage collection (skipping release on FinalizerDaemon)")
         }
     }
 }

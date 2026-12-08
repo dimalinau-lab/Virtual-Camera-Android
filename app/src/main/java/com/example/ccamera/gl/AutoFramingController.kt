@@ -32,12 +32,12 @@ class AutoFramingController {
     private var curYMax = 1.0f
 
     // Целевые координаты области кропа сенсора [0..1]
-    private var targetXMin = 0.0f
-    private var targetYMin = 0.0f
-    private var targetXMax = 1.0f
-    private var targetYMax = 1.0f
+    @Volatile private var targetXMin = 0.0f
+    @Volatile private var targetYMin = 0.0f
+    @Volatile private var targetXMax = 1.0f
+    @Volatile private var targetYMax = 1.0f
 
-    private var lastFaceTimestampMs = 0L
+    @Volatile private var lastFaceTimestampMs = 0L
 
     // 4x4 матрица кропа текстурных координат для OpenGL шейдера
     val cropMatrix = FloatArray(16).apply {
