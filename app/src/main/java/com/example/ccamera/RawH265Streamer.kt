@@ -46,6 +46,19 @@ class RawH265Streamer(
     }
 
     @Volatile
+    var activeMimeType: String = MIME_TYPE
+        private set
+
+    private fun videoConfigFlags(): Byte =
+        if (activeMimeType == MediaFormat.MIMETYPE_VIDEO_HEVC) 0x03 else 0x01
+
+    private fun videoFrameFlags(isKey: Boolean): Byte {
+        val codecBit = if (activeMimeType == MediaFormat.MIMETYPE_VIDEO_HEVC) 0x02 else 0x00
+        val keyBit = if (isKey) 0x01 else 0x00
+        return (codecBit or keyBit).toByte()
+    }
+
+    @Volatile
     var bitRate: Int = bitRate
         private set
 
@@ -327,42 +340,84 @@ class RawH265Streamer(
         mediaCodec = null
     }
 
-    private fun buildVideoFormat(useVbr: Boolean, operatingRate: Int, useIntraRefresh: Boolean): MediaFormat {
-        return MediaFormat.createVideoFormat(MIME_TYPE, width, height).apply {
+    private data class CodecAttempt(
+        val mimeType: String,
+        val w: Int,
+        val h: Int,
+        val fps: Int,
+        val br: Int,
+        val useVbr: Boolean,
+        val opRate: Int,
+        val intraRefresh: Boolean,
+        val lowLatencyKeys: Boolean
+    )
+
+    private fun buildVideoFormat(a: CodecAttempt): MediaFormat {
+        return MediaFormat.createVideoFormat(a.mimeType, a.w, a.h).apply {
             setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
             setInteger(
                 MediaFormat.KEY_BITRATE_MODE,
-                if (useVbr) MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_VBR
+                if (a.useVbr) MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_VBR
                 else MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CBR
             )
-            setInteger(MediaFormat.KEY_BIT_RATE, bitRate)
-            setInteger(MediaFormat.KEY_FRAME_RATE, frameRate)
-            setInteger(MediaFormat.KEY_CAPTURE_RATE, frameRate)
+            setInteger(MediaFormat.KEY_BIT_RATE, a.br)
+            setInteger(MediaFormat.KEY_FRAME_RATE, a.fps)
 
-            if (useIntraRefresh && Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-                setInteger(MediaFormat.KEY_INTRA_REFRESH_PERIOD, frameRate)
-                setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 3)
+            if (a.lowLatencyKeys) {
+                setInteger(MediaFormat.KEY_CAPTURE_RATE, a.fps)
+                if (a.intraRefresh && Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                    setInteger(MediaFormat.KEY_INTRA_REFRESH_PERIOD, a.fps)
+                    setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 3)
+                } else {
+                    setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 2)
+                }
+
+                // Ультра-низкая задержка (Ultra Low-Latency):
+                setInteger("latency", 0)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    setInteger(MediaFormat.KEY_LATENCY, 0)
+                }
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                    if (a.opRate > 0) {
+                        setInteger(MediaFormat.KEY_OPERATING_RATE, a.opRate)
+                    }
+                    setInteger(MediaFormat.KEY_PRIORITY, 0)
+                }
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    setInteger(MediaFormat.KEY_MAX_B_FRAMES, 0)
+                }
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    setInteger(MediaFormat.KEY_LOW_LATENCY, 1)
+                }
             } else {
                 setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 2)
             }
+        }
+    }
 
-            // Ультра-низкая задержка (Ultra Low-Latency):
-            setInteger("latency", 0)
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                setInteger(MediaFormat.KEY_LATENCY, 0)
+    private fun tryConfigureEncoder(a: CodecAttempt): Pair<MediaCodec, String>? {
+        val candidates = DeviceCompat.findHardwareEncoders(a.mimeType)
+        val orderedNames = candidates.filter {
+            DeviceCompat.isEncoderSizeSupported(it, a.mimeType, a.w, a.h, a.fps)
+        }
+        for (name in orderedNames) {
+            var codec: MediaCodec? = null
+            try {
+                codec = MediaCodec.createByCodecName(name)
+                codec.configure(buildVideoFormat(a), null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+                return codec to name
+            } catch (_: Exception) {
+                try { codec?.release() } catch (_: Exception) {}
             }
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-                if (operatingRate > 0) {
-                    setInteger(MediaFormat.KEY_OPERATING_RATE, operatingRate)
-                }
-                setInteger(MediaFormat.KEY_PRIORITY, 0)
-            }
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                setInteger(MediaFormat.KEY_MAX_B_FRAMES, 0)
-            }
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                setInteger(MediaFormat.KEY_LOW_LATENCY, 1)
-            }
+        }
+        var fallbackCodec: MediaCodec? = null
+        return try {
+            fallbackCodec = MediaCodec.createEncoderByType(a.mimeType)
+            fallbackCodec.configure(buildVideoFormat(a), null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+            fallbackCodec to "default:${a.mimeType}"
+        } catch (_: Exception) {
+            try { fallbackCodec?.release() } catch (_: Exception) {}
+            null
         }
     }
 
@@ -372,44 +427,68 @@ class RawH265Streamer(
 
             val is4K = (width >= 3840 || height >= 2160)
             val isHighFps = (frameRate >= 60)
-            // Для 4K и 60 FPS избегаем зажимания частоты VPU через низкий operatingRate и Intra-Refresh
-            val attempts = if (is4K) {
-                listOf(
-                    Triple(true, maxOf(frameRate, 60), false),
-                    Triple(false, maxOf(frameRate, 60), false),
-                    Triple(false, frameRate, true)
-                )
+            val attempts = mutableListOf<CodecAttempt>()
+            val hevc = MediaFormat.MIMETYPE_VIDEO_HEVC
+            val avc = MediaFormat.MIMETYPE_VIDEO_AVC
+
+            // 1. HEVC с низкой задержкой
+            if (is4K) {
+                attempts.add(CodecAttempt(hevc, width, height, frameRate, bitRate, true, maxOf(frameRate, 60), false, true))
+                attempts.add(CodecAttempt(hevc, width, height, frameRate, bitRate, false, maxOf(frameRate, 60), false, true))
+                attempts.add(CodecAttempt(hevc, width, height, frameRate, bitRate, false, frameRate, true, true))
             } else if (isHighFps) {
-                listOf(
-                    Triple(false, maxOf(frameRate * 2, 120), false),
-                    Triple(false, frameRate, false),
-                    Triple(false, frameRate, true)
-                )
+                attempts.add(CodecAttempt(hevc, width, height, frameRate, bitRate, false, maxOf(frameRate * 2, 120), false, true))
+                attempts.add(CodecAttempt(hevc, width, height, frameRate, bitRate, false, frameRate, false, true))
+                attempts.add(CodecAttempt(hevc, width, height, frameRate, bitRate, false, frameRate, true, true))
             } else {
-                listOf(
-                    Triple(false, frameRate, true),
-                    Triple(false, frameRate, false)
-                )
+                attempts.add(CodecAttempt(hevc, width, height, frameRate, bitRate, false, frameRate, true, true))
+                attempts.add(CodecAttempt(hevc, width, height, frameRate, bitRate, false, frameRate, false, true))
+            }
+            // 2. HEVC без vendor/low-latency ключей (MediaTek / старые Exynos / Unisoc)
+            attempts.add(CodecAttempt(hevc, width, height, frameRate, bitRate, true, 0, false, false))
+            attempts.add(CodecAttempt(hevc, width, height, frameRate, bitRate, false, 0, false, false))
+
+            // 3. H.264 (AVC) фолбэк в текущем разрешении и FPS
+            attempts.add(CodecAttempt(avc, width, height, frameRate, bitRate, false, frameRate, false, true))
+            attempts.add(CodecAttempt(avc, width, height, frameRate, bitRate, true, 0, false, false))
+            attempts.add(CodecAttempt(avc, width, height, frameRate, bitRate, false, 0, false, false))
+
+            // 4. Снижение FPS до 30, если устройство не тянет 60 FPS аппаратно
+            if (frameRate > 30) {
+                attempts.add(CodecAttempt(hevc, width, height, 30, bitRate, true, 0, false, false))
+                attempts.add(CodecAttempt(avc, width, height, 30, bitRate, true, 0, false, false))
+            }
+
+            // 5. Безопасный 720p30 H.264 фолбэк с сохранением ориентации
+            if (width > 1280 || height > 1280) {
+                val safeW = if (width >= height) 1280 else 720
+                val safeH = if (width >= height) 720 else 1280
+                val safeBr = minOf(bitRate, 4_000_000)
+                attempts.add(CodecAttempt(avc, safeW, safeH, 30, safeBr, true, 0, false, false))
+                attempts.add(CodecAttempt(avc, safeW, safeH, 30, safeBr, false, 0, false, false))
             }
 
             var configuredCodec: MediaCodec? = null
-            var lastError: Exception? = null
-            for ((useVbr, opRate, intraRefresh) in attempts) {
-                var candidate: MediaCodec? = null
-                try {
-                    candidate = MediaCodec.createEncoderByType(MIME_TYPE)
-                    val format = buildVideoFormat(useVbr, opRate, intraRefresh)
-                    candidate.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
-                    configuredCodec = candidate
-                    Log.i(TAG, "MediaCodec сконфигурирован ($width x $height @ $frameRate fps, vbr=$useVbr, opRate=$opRate, intra=$intraRefresh)")
+            var configuredAttempt: CodecAttempt? = null
+            var configuredName = ""
+            for (attempt in attempts) {
+                val res = tryConfigureEncoder(attempt)
+                if (res != null) {
+                    configuredCodec = res.first
+                    configuredName = res.second
+                    configuredAttempt = attempt
                     break
-                } catch (e: Exception) {
-                    lastError = e
-                    try { candidate?.release() } catch (_: Exception) {}
                 }
             }
 
-            val codec = configuredCodec ?: throw (lastError ?: RuntimeException("Failed to configure HEVC MediaCodec"))
+            val codec = configuredCodec ?: throw RuntimeException("Failed to configure HEVC/AVC MediaCodec")
+            val chosen = configuredAttempt!!
+            activeMimeType = chosen.mimeType
+            width = chosen.w
+            height = chosen.h
+            frameRate = chosen.fps
+            bitRate = chosen.br
+
             inputSurface = codec.createInputSurface()
             codec.start()
             mediaCodec = codec
@@ -417,7 +496,7 @@ class RawH265Streamer(
             synchronized(this) {
                 cachedCsdBuffer = null
             }
-            Log.i(TAG, "MediaCodec Surface готов ($width x $height @ $frameRate fps, bitrate=$bitRate)")
+            Log.i(TAG, "MediaCodec сконфигурирован (${chosen.mimeType}, ${chosen.w}x${chosen.h}@${chosen.fps}, hw=$configuredName, lowLat=${chosen.lowLatencyKeys}, br=${chosen.br})")
         } catch (e: Exception) {
             Log.e(TAG, "Ошибка инициализации MediaCodec", e)
             listener?.onStatusChanged("Ошибка кодека: ${e.message}", false)
@@ -473,7 +552,7 @@ class RawH265Streamer(
                         // 2. Отправляем кэшированный CSD (VPS/SPS/PPS) в заголовке MUX
                         synchronized(this) {
                             cachedCsdBuffer?.let { csd ->
-                                enqueuePacket(PKT_VIDEO_CONFIG, 0x03, csd, csd.size, 0L, isVideo = true, isKey = true)
+                                enqueuePacket(PKT_VIDEO_CONFIG, videoConfigFlags(), csd, csd.size, 0L, isVideo = true, isKey = true)
                             }
                         }
 
@@ -666,13 +745,13 @@ class RawH265Streamer(
 
                                 if (isCodecConfig) {
                                     cacheCsdBuffer(outputBuffer, bufferInfo)
-                                    enqueuePacket(PKT_VIDEO_CONFIG, 0x03, outputBuffer, bufferInfo.offset, bufferInfo.size, bufferInfo.presentationTimeUs, isVideo = true, isKey = true)
+                                    enqueuePacket(PKT_VIDEO_CONFIG, videoConfigFlags(), outputBuffer, bufferInfo.offset, bufferInfo.size, bufferInfo.presentationTimeUs, isVideo = true, isKey = true)
                                 } else if (isConnected.get() && !isPaused && bufferInfo.size > 0) {
                                     val ageMs = queueAgeMs
                                     checkAbrCongestion(ageMs)
                                     checkLatencyDrop(ageMs)
 
-                                    val flags: Byte = if (isKeyFrame) 0x01 else 0x00
+                                    val flags: Byte = videoFrameFlags(isKeyFrame)
                                     enqueuePacket(PKT_VIDEO_FRAME, flags, outputBuffer, bufferInfo.offset, bufferInfo.size, bufferInfo.presentationTimeUs, isVideo = true, isKey = isKeyFrame)
                                 }
                             }

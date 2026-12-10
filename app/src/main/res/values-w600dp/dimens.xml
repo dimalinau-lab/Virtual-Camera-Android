@@ -1,3 +1,4 @@
 <resources>
     <dimen name="fab_margin">48dp</dimen>
+    <dimen name="dock_max_width">460dp</dimen>
 </resources>

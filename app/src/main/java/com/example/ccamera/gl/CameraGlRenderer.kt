@@ -254,6 +254,7 @@ class CameraGlRenderer(
         val codecWin = codecWindowSurface ?: return
 
         try {
+            codecWin.makeCurrent()
             st.updateTexImage()
             st.getTransformMatrix(texMatrix)
             val rawPts = st.timestamp
@@ -270,7 +271,6 @@ class CameraGlRenderer(
             autoFraming.updateMatrix()
 
             // 1. Отрисовка в MediaCodec Input Surface (поток на ПК)
-            codecWin.makeCurrent()
             GLES20.glViewport(0, 0, width, height)
             renderQuad(isForPreview = false, targetWidth = width, targetHeight = height)
             codecWin.setPresentationTime(ptsNs)
@@ -339,24 +339,41 @@ class CameraGlRenderer(
         GLES20.glDisableVertexAttribArray(aTextureCoordLoc)
     }
 
+    private fun attachPreviewSurfaceInternal(surface: Surface, attempt: Int) {
+        if (!isRunning || previewSurface !== surface || !surface.isValid || previewWindowSurface != null) return
+        val core = eglCore ?: return
+        try {
+            previewWindowSurface = EglWindowSurface(core, surface)
+        } catch (e: Exception) {
+            Log.w(TAG, "Попытка #$attempt создания previewWindowSurface не удалась: ${e.message}")
+            if (attempt < 10 && isRunning && previewSurface === surface && surface.isValid) {
+                glHandler.postDelayed({ attachPreviewSurfaceInternal(surface, attempt + 1) }, 60)
+            } else {
+                Log.e(TAG, "Ошибка создания previewWindowSurface после $attempt попыток", e)
+            }
+        }
+    }
+
+    fun ensurePreviewSurface(surface: Surface?) {
+        if (surface != null && surface.isValid && (previewWindowSurface == null || previewSurface !== surface)) {
+            setPreviewSurface(surface)
+        }
+    }
+
     fun setPreviewSurface(surface: Surface?) {
         val syncLock = Object()
         var done = false
         glHandler.post {
             synchronized(syncLock) {
                 try {
+                    try { eglCore?.makeNothingCurrent() } catch (_: Exception) {}
                     previewWindowSurface?.release()
                     previewWindowSurface = null
                     previewSurface = surface
                     if (surface != null && surface.isValid) {
-                        eglCore?.let { core ->
-                            try {
-                                previewWindowSurface = EglWindowSurface(core, surface)
-                            } catch (e: Exception) {
-                                Log.e(TAG, "Ошибка создания previewWindowSurface", e)
-                            }
-                        }
+                        attachPreviewSurfaceInternal(surface, 0)
                     }
+                    try { codecWindowSurface?.makeCurrent() } catch (_: Exception) {}
                 } finally {
                     done = true
                     syncLock.notifyAll()
@@ -391,6 +408,7 @@ class CameraGlRenderer(
                         programId = 0
                     }
 
+                    try { eglCore?.makeNothingCurrent() } catch (_: Exception) {}
                     previewWindowSurface?.release()
                     previewWindowSurface = null
                     codecWindowSurface?.release()

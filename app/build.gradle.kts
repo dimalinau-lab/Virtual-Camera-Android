@@ -1,5 +1,32 @@
+import java.io.File
+import java.util.Properties
+
 plugins {
     alias(libs.plugins.android.application)
+}
+
+fun loadOptionalProps(file: File): Properties {
+    val props = Properties()
+    if (file.isFile) {
+        file.inputStream().use { props.load(it) }
+    }
+    return props
+}
+
+val localProps = loadOptionalProps(rootProject.file("local.properties"))
+val signingPropsFile = listOf(
+    rootProject.file("signing.properties"),
+    File(rootProject.projectDir.parentFile, ".signing/signing.properties")
+).firstOrNull { it.isFile } ?: rootProject.file("signing.properties")
+val signingProps = loadOptionalProps(signingPropsFile)
+
+fun resolveSigningProp(key: String): String? {
+    return listOf(
+        System.getenv(key),
+        project.findProperty(key) as String?,
+        localProps.getProperty(key),
+        signingProps.getProperty(key)
+    ).firstOrNull { !it.isNullOrBlank() }
 }
 
 android {
@@ -10,20 +37,20 @@ android {
         applicationId = "com.samsung.android.ruler"
         minSdk = 26
         targetSdk = 35
-        versionCode = 330
-        versionName = "3.3.0"
+        versionCode = 350
+        versionName = "3.5.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
     signingConfigs {
         create("release") {
-            val ksPath = System.getenv("VCAM_KEYSTORE_PATH") ?: (project.findProperty("VCAM_KEYSTORE_PATH") as String?)
+            val ksPath = resolveSigningProp("VCAM_KEYSTORE_PATH")
             if (!ksPath.isNullOrBlank()) {
-                storeFile = file(ksPath)
-                storePassword = System.getenv("VCAM_KEYSTORE_PASSWORD") ?: (project.findProperty("VCAM_KEYSTORE_PASSWORD") as String?)
-                keyAlias = System.getenv("VCAM_KEY_ALIAS") ?: (project.findProperty("VCAM_KEY_ALIAS") as String?)
-                keyPassword = System.getenv("VCAM_KEY_PASSWORD") ?: (project.findProperty("VCAM_KEY_PASSWORD") as String?)
+                storeFile = File(ksPath)
+                storePassword = resolveSigningProp("VCAM_KEYSTORE_PASSWORD")
+                keyAlias = resolveSigningProp("VCAM_KEY_ALIAS")
+                keyPassword = resolveSigningProp("VCAM_KEY_PASSWORD")
             }
         }
     }
@@ -31,8 +58,7 @@ android {
     buildTypes {
         release {
             isMinifyEnabled = false
-            val hasReleaseKeystore = !System.getenv("VCAM_KEYSTORE_PATH").isNullOrBlank() ||
-                !(project.findProperty("VCAM_KEYSTORE_PATH") as String?).isNullOrBlank()
+            val hasReleaseKeystore = !resolveSigningProp("VCAM_KEYSTORE_PATH").isNullOrBlank()
             if (hasReleaseKeystore) {
                 signingConfig = signingConfigs.getByName("release")
             } else {

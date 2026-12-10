@@ -1,0 +1,6 @@
+<resources>
+    <dimen name="dock_horizontal_padding">14dp</dimen>
+    <dimen name="hero_circle_size">48dp</dimen>
+    <dimen name="eco_ring_size">62dp</dimen>
+    <dimen name="tile_min_height">56dp</dimen>
+</resources>

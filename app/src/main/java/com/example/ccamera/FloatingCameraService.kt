@@ -888,6 +888,7 @@ class FloatingCameraService : Service(),
     }
 
     private fun bindCamera() {
+        samsungHidden60FallbackStage = 0
         getCameraHandler().post {
             synchronized(cameraLock) {
                 if (isCameraBusy) {
@@ -919,7 +920,15 @@ class FloatingCameraService : Service(),
 
                 val manager = getSystemService(Context.CAMERA_SERVICE) as CameraManager
                 val targetLensFacing = if (currentCameraFacingName == "back") CameraCharacteristics.LENS_FACING_BACK else CameraCharacteristics.LENS_FACING_FRONT
+                val primaryTargetId = DeviceCompat.findPrimaryCameraId(manager, targetLensFacing)
+                if (primaryTargetId != null && currentCameraFacingName == "back") {
+                    mainCameraId = primaryTargetId
+                }
                 var selectedCameraId: String? = currentExplicitCameraId
+                if (selectedCameraId != null && selectedCameraId in failedAuxCameraIds) {
+                    selectedCameraId = null
+                    currentExplicitCameraId = null
+                }
                 if (selectedCameraId != null) {
                     val valid = try { manager.getCameraCharacteristics(selectedCameraId); true } catch (_: Exception) { false }
                     if (!valid) {
@@ -929,36 +938,26 @@ class FloatingCameraService : Service(),
                     }
                 }
                 if (selectedCameraId == null) {
-                    for (id in manager.cameraIdList) {
-                        val chars = manager.getCameraCharacteristics(id)
-                        if (chars.get(CameraCharacteristics.LENS_FACING) == targetLensFacing) {
-                            if (selectedCameraId == null || (targetLensFacing == CameraCharacteristics.LENS_FACING_BACK && id == "0")) {
-                                selectedCameraId = id
-                            }
-                        }
-                    }
+                    selectedCameraId = primaryTargetId
                 }
                 if (selectedCameraId != null) {
                     val chars = try { manager.getCameraCharacteristics(selectedCameraId) } catch (_: Exception) { null }
-                    val availableFpsRanges = chars?.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES)
-                    val normalRanges = availableFpsRanges?.filter { it.upper <= 60 } ?: emptyList()
-                    val hwUpper = normalRanges.map { it.upper }.maxOrNull() ?: 30
-
-                    val isAux30Capped = (selectedCameraId == ultraWideCameraId || selectedCameraId == macroCameraId ||
-                                         selectedCameraId == "50" || selectedCameraId == "54") && (hwUpper <= 30)
-                    val maxSensorFps = if (isAux30Capped || currentCameraFacingName == "front") hwUpper else maxOf(hwUpper, 60)
+                    val isAuxCam = (selectedCameraId != "0" && selectedCameraId != "1")
+                    val cap = computeCamera60Capability(chars, selectedCameraId, targetWidth, targetHeight, isAuxCam)
+                    lastMinFrameDurationNs = cap.minDurNs
+                    samsungVideo60RangesStr = cap.samsungVideo60Ranges.joinToString(", ") { it.toString() }
+                    samsungHal30FpsLocked = cap.samsungHal30FpsLocked
 
                     // Восстановление пользовательского 60 FPS при возврате на сенсор с поддержкой 60 FPS
-                    if (!isAux30Capped && maxSensorFps >= 60 && userConfiguredFps >= 60 && targetFps < userConfiguredFps) {
+                    if (!cap.isAux30Capped && cap.maxSensorFps >= 60 && userConfiguredFps >= 60 && targetFps < userConfiguredFps) {
                         Log.i("ROUTING_DEBUG", "Автоматическое восстановление ${userConfiguredFps} FPS на сенсоре $selectedCameraId ($currentCameraFacingName): $targetFps -> $userConfiguredFps FPS")
                         targetFps = userConfiguredFps
                     }
 
-                    val effectiveFps = minOf(targetFps, maxSensorFps)
-                    activeMaxFps = maxSensorFps
-                    val rawSupported = (normalRanges.map { it.upper }) + listOf(30, 60)
-                    activeSupportedFps = rawSupported.distinct().sorted()
-                    Log.i("ROUTING_DEBUG", "Выбрана камера $selectedCameraId ($currentCameraFacingName): hwUpper=$hwUpper, maxFps=$activeMaxFps, effectiveFps=$effectiveFps, targetFps=$targetFps, userConfiguredFps=$userConfiguredFps, supportedFps=$activeSupportedFps")
+                    val effectiveFps = minOf(targetFps, cap.maxSensorFps)
+                    activeMaxFps = cap.maxSensorFps
+                    activeSupportedFps = cap.supportedFps
+                    Log.i("ROUTING_DEBUG", "Выбрана камера $selectedCameraId ($currentCameraFacingName): hwUpper=${cap.hwUpper}, maxFps=$activeMaxFps, effectiveFps=$effectiveFps, targetFps=$targetFps, userConfiguredFps=$userConfiguredFps, minDurNs=${cap.minDurNs}, samsung30Lock=$samsungHal30FpsLocked, supportedFps=$activeSupportedFps")
 
                     if (activeStreamer.frameRate != effectiveFps) {
                         Log.i("ROUTING_DEBUG", "Настройка MediaCodec под эффективный FPS: ${activeStreamer.frameRate} -> $effectiveFps FPS")
@@ -994,11 +993,22 @@ class FloatingCameraService : Service(),
                             closeCameraSync()
                             isCameraBusy = false
                             isSwitching = false
-                            if (camera.id != "0" && currentCameraFacingName == "back") {
-                                Log.w("ROUTING_DEBUG", "Попытка мягкого восстановления на основную камеру ID 0")
+                            val primaryBackId = DeviceCompat.findPrimaryCameraId(manager, CameraCharacteristics.LENS_FACING_BACK) ?: "0"
+                            if (currentExplicitCameraId != null || (currentCameraFacingName == "back" && camera.id != primaryBackId)) {
+                                Log.w("ROUTING_DEBUG", "Отказ aux-камеры ${camera.id}; добавление в blacklist и возврат на основную камеру $primaryBackId")
+                                failedAuxCameraIds.add(camera.id)
+                                cachedAvailableLenses = null
                                 currentExplicitCameraId = null
                                 activePhysicalCameraId = null
-                                getCameraHandler().postDelayed({ bindCamera() }, 300)
+                                val zRange = DeviceCompat.getLogicalZoomRange(manager, primaryBackId)
+                                if (currentLensName == "0.5x" && zRange != null && zRange.lower <= 0.75f) {
+                                    currentZoomRatio = maxOf(0.5f, zRange.lower)
+                                } else {
+                                    currentLensName = "1x"
+                                    currentZoomRatio = 1.0f
+                                }
+                                notifyStatusUpdated()
+                                getCameraHandler().postDelayed({ bindCamera() }, 250)
                             }
                         }
                     }, getCameraHandler())
@@ -1011,11 +1021,39 @@ class FloatingCameraService : Service(),
                 Log.e("ROUTING_DEBUG", "Ошибка bindCamera Camera2: ", e)
                 isCameraBusy = false
                 isSwitching = false
+                val failedId = currentExplicitCameraId
+                if (failedId != null) {
+                    failedAuxCameraIds.add(failedId)
+                    cachedAvailableLenses = null
+                    currentExplicitCameraId = null
+                    activePhysicalCameraId = null
+                    val manager = getSystemService(Context.CAMERA_SERVICE) as? CameraManager
+                    val primaryBackId = manager?.let { DeviceCompat.findPrimaryCameraId(it, CameraCharacteristics.LENS_FACING_BACK) } ?: "0"
+                    val zRange = DeviceCompat.getLogicalZoomRange(manager, primaryBackId)
+                    if (currentLensName == "0.5x" && zRange != null && zRange.lower <= 0.75f) {
+                        currentZoomRatio = maxOf(0.5f, zRange.lower)
+                    } else {
+                        currentLensName = "1x"
+                        currentZoomRatio = 1.0f
+                    }
+                    notifyStatusUpdated()
+                    getCameraHandler().postDelayed({ bindCamera() }, 250)
+                }
             }
         }
     }
 
     private var highSpeedFallbackTried = false
+    @Volatile
+    private var samsungHidden60FallbackStage: Int = 0
+    @Volatile
+    private var samsungHal30FpsLocked: Boolean = false
+    @Volatile
+    private var lastMinFrameDurationNs: Long = -1L
+    @Volatile
+    private var samsungVideo60RangesStr: String = ""
+    @Volatile
+    private var rebindGeneration: Long = 0L
     @Volatile
     private var activeSelectedRange: Range<Int> = Range(30, 30)
     @Volatile
@@ -1032,6 +1070,180 @@ class FloatingCameraService : Service(),
     private var lastSensorIso: Int = 0
     private var captureFpsWindowStartNs: Long = 0L
     private var captureFpsCounter: Int = 0
+
+    private data class Camera60Capability(
+        val normalRanges: List<Range<Int>>,
+        val validHsRanges: List<Range<Int>>,
+        val samsungVideo60Ranges: List<Range<Int>>,
+        val minDurNs: Long,
+        val hwUpper: Int,
+        val isAux30Capped: Boolean,
+        val hasNormal60: Boolean,
+        val hasHs60: Boolean,
+        val canTrySamsungHidden60: Boolean,
+        val supports60Camera2: Boolean,
+        val samsungHal30FpsLocked: Boolean,
+        val maxSensorFps: Int,
+        val supportedFps: List<Int>
+    )
+
+    private fun getMinFrameDurationNs(map: android.hardware.camera2.params.StreamConfigurationMap?, width: Int, height: Int): Long {
+        if (map == null) return -1L
+        val size = android.util.Size(width, height)
+        var best = -1L
+        for (klass in arrayOf(android.graphics.SurfaceTexture::class.java, android.media.MediaCodec::class.java)) {
+            val dur = try { map.getOutputMinFrameDuration(klass, size) } catch (_: Exception) { 0L }
+            if (dur > 0L && (best < 0L || dur < best)) {
+                best = dur
+            }
+        }
+        return best
+    }
+
+    private fun computeCamera60Capability(
+        chars: CameraCharacteristics?,
+        cameraId: String,
+        width: Int,
+        height: Int,
+        isAuxCam: Boolean
+    ): Camera60Capability {
+        val availableFpsRanges = chars?.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES)
+        val normalRanges = availableFpsRanges?.filter { it.upper <= 60 } ?: emptyList()
+        val streamMap = chars?.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
+        val hsRanges = try {
+            val targetSize = android.util.Size(width, height)
+            val hsSizes = streamMap?.highSpeedVideoSizes ?: emptyArray()
+            if (hsSizes.contains(targetSize)) {
+                streamMap?.getHighSpeedVideoFpsRangesFor(targetSize)?.toList() ?: emptyList()
+            } else emptyList()
+        } catch (_: Exception) { emptyList() }
+        val validHsRanges = hsRanges.filter { it.upper in 60..120 }
+
+        val hwNormalUpper = normalRanges.map { it.upper }.maxOrNull() ?: 30
+        val hwHsUpper = validHsRanges.map { it.upper }.maxOrNull() ?: 0
+        val hwUpper = maxOf(hwNormalUpper, minOf(hwHsUpper, 60))
+
+        val isAux30Capped = (cameraId == ultraWideCameraId || cameraId == macroCameraId ||
+            cameraId == "50" || cameraId == "54") && (hwUpper <= 30)
+        val is4KStream = (width >= 3840 || height >= 2160)
+        val isSamsungDevice = Build.MANUFACTURER.equals("samsung", ignoreCase = true)
+        val minDurNs = getMinFrameDurationNs(streamMap, width, height)
+        val minDurSupports60 = (minDurNs in 1L..20_000_000L)
+        val samsungVideo60Ranges = if (isSamsungDevice && chars != null) {
+            getSamsungVideoConfigFpsRanges(chars, width, height)
+        } else emptyList()
+
+        val hasNormal60 = normalRanges.any { it.upper >= 60 }
+        val hasHs60 = validHsRanges.isNotEmpty()
+        val canTrySamsungHidden60 = isSamsungDevice &&
+            !hasNormal60 &&
+            !hasHs60 &&
+            samsungVideo60Ranges.isNotEmpty() &&
+            minDurSupports60 &&
+            !is4KStream &&
+            !isAuxCam &&
+            activePhysicalCameraId == null
+
+        val supports60Camera2 = !isAux30Capped &&
+            currentCameraFacingName != "front" &&
+            !is4KStream &&
+            (hasNormal60 || hasHs60 || canTrySamsungHidden60)
+        val hal30Locked = isSamsungDevice && !supports60Camera2 && samsungVideo60Ranges.isNotEmpty() && !is4KStream && !isAuxCam
+        val maxSensorFps = if (supports60Camera2) 60 else hwUpper
+
+        val supported = buildSet {
+            addAll(normalRanges.map { it.upper })
+            if (supports60Camera2) add(60)
+            if (isEmpty()) add(30)
+        }.sorted()
+
+        return Camera60Capability(
+            normalRanges = normalRanges,
+            validHsRanges = validHsRanges,
+            samsungVideo60Ranges = samsungVideo60Ranges,
+            minDurNs = minDurNs,
+            hwUpper = hwUpper,
+            isAux30Capped = isAux30Capped,
+            hasNormal60 = hasNormal60,
+            hasHs60 = hasHs60,
+            canTrySamsungHidden60 = canTrySamsungHidden60,
+            supports60Camera2 = supports60Camera2,
+            samsungHal30FpsLocked = hal30Locked,
+            maxSensorFps = maxSensorFps,
+            supportedFps = supported
+        )
+    }
+
+    private fun getSamsungVideoConfigFpsRanges(chars: CameraCharacteristics, width: Int, height: Int): List<Range<Int>> {
+        val raw = try {
+            val key = CameraCharacteristics.Key("samsung.android.scaler.availableVideoConfigurations", IntArray::class.java)
+            chars.get(key)
+        } catch (_: Exception) {
+            null
+        } ?: return emptyList()
+
+        val result = mutableListOf<Range<Int>>()
+        var i = 0
+        while (i + 5 < raw.size) {
+            val w = raw[i]
+            val h = raw[i + 1]
+            val minFps = raw[i + 2]
+            val maxFps = raw[i + 3]
+            if (w == width && h == height && maxFps >= 60 && minFps in 1..maxFps) {
+                result.add(Range(minFps, maxFps))
+            }
+            i += 6
+        }
+        return result.distinctBy { "${it.lower}_${it.upper}" }
+    }
+
+    private fun applyCleanHighFpsVendorKeys(
+        builder: CaptureRequest.Builder,
+        chars: CameraCharacteristics,
+        targetFps: Int,
+        isSamsung: Boolean
+    ): String {
+        val advertisedKeys = mutableSetOf<String>()
+        chars.availableCaptureRequestKeys?.forEach { advertisedKeys.add(it.name) }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            chars.availableSessionKeys?.forEach { advertisedKeys.add(it.name) }
+        }
+        val applied = StringBuilder()
+
+        fun setIfAdvertisedInt(keyName: String, value: Int, tag: String) {
+            if (!advertisedKeys.contains(keyName)) return
+            try {
+                val key = CaptureRequest.Key(keyName, Int::class.javaObjectType)
+                builder.set(key, value)
+                applied.append(tag).append('=').append(value).append(';')
+            } catch (_: Exception) {}
+        }
+
+        fun setIfAdvertisedByte(keyName: String, value: Int, tag: String) {
+            if (!advertisedKeys.contains(keyName)) return
+            try {
+                val key = CaptureRequest.Key(keyName, Byte::class.javaObjectType)
+                builder.set(key, value.toByte())
+                applied.append(tag).append('=').append(value).append(';')
+            } catch (_: Exception) {}
+        }
+
+        if (isSamsung) {
+            setIfAdvertisedInt("samsung.android.control.shootingMode", 3, "shoot")
+            setIfAdvertisedInt("samsung.android.control.recordingMaxFps", targetFps, "recMaxFps")
+            setIfAdvertisedInt("samsung.android.control.liveHdrMode", 0, "liveHdr")
+            setIfAdvertisedByte("samsung.android.control.swVideoStabilization", 0, "swStab")
+            setIfAdvertisedByte("samsung.android.control.swSuperVideoStabilization", 0, "swSuperStab")
+        }
+
+        setIfAdvertisedInt("com.mediatek.streamingfeature.hfpsMode", 1, "mtkHfps")
+        setIfAdvertisedInt("com.mediatek.streaming.feature.hfpsMode", 1, "mtkHfpsAlt")
+        setIfAdvertisedInt("com.mediatek.eisfeature.eismode", 0, "mtkEis")
+        setIfAdvertisedInt("com.mediatek.eisfeature.previeweis", 0, "mtkPrevEis")
+        setIfAdvertisedInt("com.mediatek.hdrfeature.hdrMode", 0, "mtkHdr")
+        setIfAdvertisedInt("com.mediatek.hdrfeature.SessionParamhdrMode", 0, "mtkSessHdr")
+        return applied.toString()
+    }
 
     private fun pickBestFpsRange(ranges: List<Range<Int>>, desiredFps: Int): Range<Int> {
         if (ranges.isEmpty()) return Range(minOf(desiredFps, 30), minOf(desiredFps, 30))
@@ -1070,55 +1282,54 @@ class FloatingCameraService : Service(),
             val targetChars = if (activePhysicalCameraId != null) {
                 try { manager.getCameraCharacteristics(activePhysicalCameraId!!) } catch (_: Exception) { chars }
             } else chars
-            val availableFpsRanges = targetChars.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES)
-                ?: chars.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES)
-            val normalRanges = availableFpsRanges?.filter { it.upper <= 60 } ?: emptyList()
-
-            val streamMap = targetChars.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
-                ?: chars.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
-            val hsRanges = try {
-                val targetSize = android.util.Size(targetWidth, targetHeight)
-                val hsSizes = streamMap?.highSpeedVideoSizes ?: emptyArray()
-                if (hsSizes.contains(targetSize)) {
-                    streamMap?.getHighSpeedVideoFpsRangesFor(targetSize)?.toList() ?: emptyList()
-                } else {
-                    emptyList()
-                }
-            } catch (_: Exception) { emptyList() }
-
-            val validHsRanges = hsRanges.filter { it.upper in 60..120 }
-
-            val hwNormalUpper = normalRanges.map { it.upper }.maxOrNull() ?: 30
-            val hwHsUpper = validHsRanges.map { it.upper }.maxOrNull() ?: 0
-            val hwUpper = maxOf(hwNormalUpper, minOf(hwHsUpper, 60))
 
             val isAuxCam = (camera.id != "0" && camera.id != "1")
-            val isAux30Capped = (camera.id == ultraWideCameraId || camera.id == macroCameraId ||
-                                 camera.id == "50" || camera.id == "54") && (hwUpper <= 30)
-            val maxSensorFps = if (isAux30Capped || currentCameraFacingName == "front") hwUpper else maxOf(hwUpper, 60)
-            activeMaxFps = maxSensorFps
-            val effectiveSensorFps = minOf(targetFps, maxSensorFps)
-            activeSupportedFps = (normalRanges.map { it.upper } + validHsRanges.map { it.upper } + listOf(30, 60)).distinct().sorted()
+            val cap = computeCamera60Capability(targetChars, camera.id, targetWidth, targetHeight, isAuxCam)
+            val normalRanges = cap.normalRanges
+            val validHsRanges = cap.validHsRanges
+            val samsungVideo60Ranges = cap.samsungVideo60Ranges
 
-            val hasNormalFixed60 = normalRanges.any { it.lower == 60 && it.upper == 60 }
-            val hasHs60 = validHsRanges.isNotEmpty()
+            lastMinFrameDurationNs = cap.minDurNs
+            samsungVideo60RangesStr = samsungVideo60Ranges.joinToString(", ") { it.toString() }
+            samsungHal30FpsLocked = cap.samsungHal30FpsLocked
+            activeMaxFps = cap.maxSensorFps
+            val effectiveSensorFps = minOf(targetFps, cap.maxSensorFps)
+            activeSupportedFps = cap.supportedFps
+
             val is4KStream = (targetWidth >= 3840 || targetHeight >= 2160)
+            val hasPreviewSurface = (displaySurface != null && displaySurface!!.isValid)
+            val isSamsungDevice = Build.MANUFACTURER.equals("samsung", ignoreCase = true)
+
+            if (cap.samsungHal30FpsLocked && targetFps >= 60) {
+                Log.w("ROUTING_DEBUG", "[Camera2] Samsung HAL ограничивает ${targetWidth}x${targetHeight} до ${cap.hwUpper} FPS для сторонних Camera2-приложений (minDur=${cap.minDurNs / 1_000_000.0}ms, aeRanges=$normalRanges, stockSamsungVideo60=$samsungVideo60Ranges)")
+            }
 
             val useHighSpeedSession = !highSpeedFallbackTried &&
                 effectiveSensorFps >= 60 &&
                 !is4KStream &&
                 activePhysicalCameraId == null &&
                 !isAuxCam &&
-                !hasNormalFixed60 &&
-                hasHs60
+                !cap.hasNormal60 &&
+                cap.hasHs60
             useHighSpeedActive = useHighSpeedSession
 
-            // Для обычного 60 FPS используем единый SurfaceTexture через GL, чтобы Camera2 не резал FPS из-за 2-х Surface.
-            // Для ConstrainedHighSpeed используем прямой codecSurface (HAL MediaTek/Samsung часто отклоняет SurfaceTexture в HS).
+            val useSamsungHidden60 = cap.canTrySamsungHidden60 &&
+                effectiveSensorFps >= 60 &&
+                samsungHidden60FallbackStage < 2
+
+            // Для обычного 60 FPS и не-4K режимов всегда держим единый SurfaceTexture через GL с самого первого кадра,
+            // чтобы codecSurface не переключался с api:4 (Direct) на api:1 (EGL) после привязки SurfaceView.
+            // Для 4K и headless-режима при HighSpeed сохраняем прямой codecSurface.
             val needGlForHighFps = (!useHighSpeedSession && effectiveSensorFps >= 60 && !is4KStream && activePhysicalCameraId == null)
+            val useGl = isAutoFramingEnabled ||
+                useGlPipeline ||
+                isAuxCam ||
+                needGlForHighFps ||
+                (!is4KStream && activePhysicalCameraId == null && !useHighSpeedSession) ||
+                (useHighSpeedSession && hasPreviewSurface)
 
             val surfaces = mutableListOf<Surface>()
-            if (!useHighSpeedSession && (isAutoFramingEnabled || useGlPipeline || isAuxCam || needGlForHighFps)) {
+            if (useGl) {
                 try {
                     glRenderer?.release()
                 } catch (_: Exception) {}
@@ -1135,7 +1346,14 @@ class FloatingCameraService : Service(),
                     surfaces.add(camTarget)
                     Log.i("ROUTING_DEBUG", "Пайплайн OpenGL ES (isAuxCam=$isAuxCam, highFps=$needGlForHighFps): добавлен SurfaceTexture таргет ($camTarget)")
                 } else {
-                    surfaces.add(codecSurface)
+                    Log.w("ROUTING_DEBUG", "CameraGlRenderer недоступен, откат на Direct Surface (displaySurface=$displaySurface)")
+                    try { renderer.release() } catch (_: Exception) {}
+                    glRenderer = null
+                    if (codecSurface.isValid) surfaces.add(codecSurface)
+                    val dispSurf = displaySurface
+                    if (!useHighSpeedSession && activePhysicalCameraId == null && !isAuxCam && dispSurf != null && dispSurf.isValid) {
+                        surfaces.add(dispSurf)
+                    }
                 }
             } else {
                 try {
@@ -1200,12 +1418,18 @@ class FloatingCameraService : Service(),
                     ?: validHsRanges.filter { it.upper == 60 }.maxWithOrNull(compareBy<Range<Int>> { it.lower })
                     ?: validHsRanges.minWithOrNull(compareBy<Range<Int>> { it.upper }.thenByDescending { it.lower })
                     ?: Range(60, 60)
+            } else if (useSamsungHidden60) {
+                if (samsungHidden60FallbackStage == 0) {
+                    Range(60, 60)
+                } else {
+                    samsungVideo60Ranges.maxByOrNull { it.lower } ?: Range(30, 60)
+                }
             } else {
                 pickBestFpsRange(normalRanges, effectiveSensorFps)
             }
             activeSelectedRange = selectedRange
             activeFpsRangeStr = selectedRange.toString()
-            Log.i("ROUTING_DEBUG", "[Camera2] FPS: camera=$currentCameraFacingName (id=${camera.id}, physId=$activePhysicalCameraId), targetFps=$targetFps, effectiveSensorFps=$effectiveSensorFps, maxSensorFps=$activeMaxFps, selectedRange=$selectedRange, highSpeed=$useHighSpeedSession, normalRanges=$normalRanges, hsRanges=$hsRanges")
+            Log.i("ROUTING_DEBUG", "[Camera2] FPS: camera=$currentCameraFacingName (id=${camera.id}, physId=$activePhysicalCameraId), targetFps=$targetFps, effectiveSensorFps=$effectiveSensorFps, maxSensorFps=$activeMaxFps, selectedRange=$selectedRange, highSpeed=$useHighSpeedSession, hiddenS60=$useSamsungHidden60, samsung30Lock=$samsungHal30FpsLocked, minDurNs=${cap.minDurNs}, samsung60=$samsungVideo60Ranges, normalRanges=$normalRanges, hsRanges=$validHsRanges")
 
             currentCaptureRequestBuilder = builder
             applyZoomToBuilder(builder)
@@ -1222,17 +1446,7 @@ class FloatingCameraService : Service(),
                     if (antibandingModes?.contains(CameraMetadata.CONTROL_AE_ANTIBANDING_MODE_OFF) == true) {
                         builder.set(CaptureRequest.CONTROL_AE_ANTIBANDING_MODE, CameraMetadata.CONTROL_AE_ANTIBANDING_MODE_OFF)
                     }
-                    // Проверяем наличие MediaTek High-FPS vendor keys в характеристиках камеры
-                    val availReqKeys = targetChars.availableCaptureRequestKeys ?: emptyList()
-                    for (k in availReqKeys) {
-                        if (k.name == "com.mediatek.streamingfeature.hfpsMode" || k.name == "com.mediatek.streaming.feature.hfpsMode") {
-                            try {
-                                @Suppress("UNCHECKED_CAST")
-                                builder.set(k as CaptureRequest.Key<Int>, 1)
-                                appliedVendorKeys += "${k.name}=1;"
-                            } catch (_: Exception) {}
-                        }
-                    }
+                    appliedVendorKeys += applyCleanHighFpsVendorKeys(builder, targetChars, effectiveSensorFps, isSamsungDevice)
                 }
 
                 if (currentLensName == "macro") {
@@ -1275,7 +1489,7 @@ class FloatingCameraService : Service(),
 
             captureFpsWindowStartNs = 0L
             captureFpsCounter = 0
-            lastSessionDiag = "cam=${camera.id},hs=$useHighSpeedSession,hsFb=$highSpeedFallbackTried,range=$selectedRange,surf=${surfaces.size},gl=${glRenderer != null},vendor=$appliedVendorKeys"
+            lastSessionDiag = "cam=${camera.id},hs=$useHighSpeedSession,hsFb=$highSpeedFallbackTried,hiddenS60=$useSamsungHidden60,s30Lock=$samsungHal30FpsLocked,minDurNs=${cap.minDurNs},range=$selectedRange,surf=${surfaces.size},gl=${glRenderer != null},vendor=$appliedVendorKeys"
 
             val sessionCallback = object : CameraCaptureSession.StateCallback() {
                 override fun onConfigured(session: CameraCaptureSession) {
@@ -1322,6 +1536,9 @@ class FloatingCameraService : Service(),
                             lastSessionDiag += ",status=NORMAL_RUNNING"
                             Log.i("ROUTING_DEBUG", "Сессия запущена с таргетами: surfaces.size = ${surfaces.size} (экран + кодек), physId=$activePhysicalCameraId")
                         }
+                        if (glRenderer != null) {
+                            glRenderer?.ensurePreviewSurface(displaySurface)
+                        }
                         val orient = streamOrientation()
                         val isLand = (orient == 0 || orient == 180)
                         val wasSwitching = isSwitching
@@ -1352,10 +1569,19 @@ class FloatingCameraService : Service(),
 
                 override fun onConfigureFailed(session: CameraCaptureSession) {
                     lastSessionDiag += ",status=CONFIGURE_FAILED"
-                    Log.e("ROUTING_DEBUG", "Ошибка конфигурации сессии (physId=$activePhysicalCameraId, highSpeed=$useHighSpeedSession)")
+                    Log.e("ROUTING_DEBUG", "Ошибка конфигурации сессии (physId=$activePhysicalCameraId, highSpeed=$useHighSpeedSession, hiddenS60=$useSamsungHidden60, fbStage=$samsungHidden60FallbackStage)")
                     if (useHighSpeedSession && !highSpeedFallbackTried) {
                         Log.w("ROUTING_DEBUG", "Откат с HighSpeed сессии на обычную сессию")
                         highSpeedFallbackTried = true
+                        val cam = cameraDevice
+                        if (cam != null) {
+                            getCameraHandler().postDelayed({ startCamera2Session(cam) }, 50)
+                        }
+                        return
+                    }
+                    if (useSamsungHidden60 && samsungHidden60FallbackStage < 2) {
+                        samsungHidden60FallbackStage++
+                        Log.w("ROUTING_DEBUG", "Откат Samsung Hidden 60 FPS -> stage=$samsungHidden60FallbackStage")
                         val cam = cameraDevice
                         if (cam != null) {
                             getCameraHandler().postDelayed({ startCamera2Session(cam) }, 50)
@@ -1376,11 +1602,28 @@ class FloatingCameraService : Service(),
             if (useHighSpeedSession) {
                 @Suppress("DEPRECATION")
                 camera.createConstrainedHighSpeedCaptureSession(surfaces, sessionCallback, getCameraHandler())
-            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && (appliedVendorKeys.isNotEmpty() || activePhysicalCameraId != null)) {
+            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P &&
+                (effectiveSensorFps >= 60 || appliedVendorKeys.isNotEmpty() || activePhysicalCameraId != null)) {
+                val availUseCases = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    targetChars.get(CameraCharacteristics.SCALER_AVAILABLE_STREAM_USE_CASES)
+                } else null
+                val canVideoUseCase = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                    availUseCases?.contains(CameraMetadata.SCALER_AVAILABLE_STREAM_USE_CASES_VIDEO_RECORD.toLong()) == true
+                val canPreviewUseCase = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                    availUseCases?.contains(CameraMetadata.SCALER_AVAILABLE_STREAM_USE_CASES_PREVIEW.toLong()) == true
                 val outputConfigs = surfaces.map { s ->
                     OutputConfiguration(s).apply {
                         if (activePhysicalCameraId != null) {
                             setPhysicalCameraId(activePhysicalCameraId)
+                        }
+                        if (effectiveSensorFps >= 60 && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                            if (s === codecSurface || (useGl && s === glRenderer?.cameraSurface)) {
+                                if (canVideoUseCase) {
+                                    streamUseCase = CameraMetadata.SCALER_AVAILABLE_STREAM_USE_CASES_VIDEO_RECORD.toLong()
+                                }
+                            } else if (s === displaySurface && canPreviewUseCase) {
+                                streamUseCase = CameraMetadata.SCALER_AVAILABLE_STREAM_USE_CASES_PREVIEW.toLong()
+                            }
                         }
                     }
                 }
@@ -1445,12 +1688,8 @@ class FloatingCameraService : Service(),
 
     fun streamOrientation(): Int {
         val dev = deviceOrientationDegrees
-        val isFront = (currentCameraFacingName == "front")
-        return if (isFront) {
-            (270 - dev + 360) % 360
-        } else {
-            (dev + 90) % 360
-        }
+        val normSensor = ((sensorOrientation % 360) + 360) % 360
+        return (dev + normSensor) % 360
     }
 
     private fun updateOrientationFromSnapped(snapped: Int) {
@@ -1717,11 +1956,20 @@ class FloatingCameraService : Service(),
     }
 
     private var cachedAvailableLenses: List<String>? = null
+    private val failedAuxCameraIds = mutableSetOf<String>()
 
     fun getAvailableLenses(forceRefresh: Boolean = false): List<String> {
         if (!forceRefresh && cachedAvailableLenses != null) {
             return cachedAvailableLenses!!
         }
+        ultraWideCameraId = null
+        ultraWidePhysicalId = null
+        macroCameraId = null
+        telePhysicalId = null
+        teleCameraId = null
+        hasWideCameraHardware = false
+        hasMacroCameraHardware = false
+
         val lenses = mutableListOf<String>()
         try {
             val manager = getSystemService(Context.CAMERA_SERVICE) as? CameraManager
@@ -1730,23 +1978,25 @@ class FloatingCameraService : Service(),
             var hasTele3 = (maxZoomRatio >= 2.9f)
             var hasTele5 = (maxZoomRatio >= 4.9f)
             var hasTele10 = (maxZoomRatio >= 9.9f)
+            val isSamsungDevice = DeviceCompat.isSamsung()
 
             if (manager != null) {
-                // 1. Аппаратные характеристики Camera 0
-                val back0 = try { manager.getCameraCharacteristics("0") } catch (_: Exception) { null }
+                val primaryBackId = DeviceCompat.findPrimaryCameraId(manager, CameraCharacteristics.LENS_FACING_BACK) ?: "0"
+                mainCameraId = primaryBackId
+
+                // 1. Аппаратные характеристики основной задней камеры
+                val back0 = try { manager.getCameraCharacteristics(primaryBackId) } catch (_: Exception) { null }
                 if (back0 != null) {
                     val focals0 = back0.get(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS)
                     if (focals0 != null && focals0.any { it < 3.2f }) hasWide = true
                     if (focals0 != null && focals0.any { it > 6.0f }) hasTele3 = true
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                        val zRange = back0.get(CameraCharacteristics.CONTROL_ZOOM_RATIO_RANGE)
-                        if (zRange != null) {
-                            if (zRange.lower <= 0.75f) hasWide = true
-                            if (zRange.upper >= 1.9f) hasTele2 = true
-                            if (zRange.upper >= 2.9f) hasTele3 = true
-                            if (zRange.upper >= 4.9f) hasTele5 = true
-                            if (zRange.upper >= 9.9f) hasTele10 = true
-                        }
+                    val zRange = DeviceCompat.getLogicalZoomRange(manager, primaryBackId)
+                    if (zRange != null) {
+                        if (zRange.lower <= 0.75f) hasWide = true
+                        if (zRange.upper >= 1.9f) hasTele2 = true
+                        if (zRange.upper >= 2.9f) hasTele3 = true
+                        if (zRange.upper >= 4.9f) hasTele5 = true
+                        if (zRange.upper >= 9.9f) hasTele10 = true
                     }
                     val maxDig = back0.get(CameraCharacteristics.SCALER_AVAILABLE_MAX_DIGITAL_ZOOM) ?: 1.0f
                     if (maxDig >= 1.9f) hasTele2 = true
@@ -1754,23 +2004,27 @@ class FloatingCameraService : Service(),
                     if (maxDig >= 4.9f) hasTele5 = true
                 }
 
-                // 2. Сканируем список cameraIdList и потенциальные скрытые aux-камеры Samsung/Android (0..32, vendor IDs 50..60)
+                // 2. Сканируем список cameraIdList (+ vendor aux IDs только на Samsung; на Xiaomi/Pixel/BBK — только cameraIdList + physicalCameraIds)
                 val candidateIds = linkedSetOf<String>()
                 candidateIds.addAll(manager.cameraIdList)
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                    for (leadId in listOf("0", "1", "2", "56")) {
+                    val leadIds = if (isSamsungDevice) listOf(primaryBackId, "1", "2", "56") else listOf(primaryBackId)
+                    for (leadId in leadIds) {
                         try {
                             val leadCh = manager.getCameraCharacteristics(leadId)
                             candidateIds.addAll(leadCh.physicalCameraIds)
                         } catch (_: Exception) {}
                     }
                 }
-                for (i in 0..32) { candidateIds.add(i.toString()) }
-                candidateIds.addAll(listOf("20", "21", "22", "23", "50", "51", "52", "53", "54", "55", "56", "57", "58", "59", "60"))
+                if (isSamsungDevice) {
+                    for (i in 0..32) { candidateIds.add(i.toString()) }
+                    candidateIds.addAll(listOf("20", "21", "22", "23", "50", "51", "52", "53", "54", "55", "56", "57", "58", "59", "60"))
+                }
 
                 var foundUltraWideFocal = Float.MAX_VALUE
 
                 for (id in candidateIds) {
+                    if (id in failedAuxCameraIds) continue
                     val ch = try { manager.getCameraCharacteristics(id) } catch (_: Exception) { continue }
                     val facing = ch.get(CameraCharacteristics.LENS_FACING)
                     if (facing != CameraCharacteristics.LENS_FACING_FRONT) {
@@ -1781,17 +2035,22 @@ class FloatingCameraService : Service(),
                         } else 0f
                         val eq = if (focal != null && diag > 0f) focal * 43.27f / diag else 0f
 
-                        if (id != "0" && id != "56") {
-                            // 1. Выделенный макро-модуль A-серии (ID 54 с f ~2.1-2.4мм, съемка в упор 3-5см)
-                            if (id == "54" && (focal == null || focal < 3.5f)) {
+                        if (id != primaryBackId && !(isSamsungDevice && id == "56")) {
+                            val isSamsungMacro = isSamsungDevice && id == "54" && (focal == null || focal < 3.5f)
+                            val isSamsungWideId = isSamsungDevice && (id == "50" || id == "58" || (id == "2" && (focal == null || focal < 2.5f)))
+                            val isSamsungTeleId = isSamsungDevice && id == "52"
+                            val isSamsungPeriscopeId = isSamsungDevice && id == "54" && focal != null && focal > 10.0f
+
+                            // 1. Выделенный макро-модуль (Samsung A-серия ID 54, Xiaomi/generic с отдельным макрофокусом)
+                            if (isSamsungMacro) {
                                 hasMacroCameraHardware = true
                                 macroCameraId = id
-                                Log.i("ROUTING_DEBUG", "[Lens] Обнаружен макро-модуль A-серии: id=$id, focal=$focal, eq=${eq}mm")
+                                Log.i("ROUTING_DEBUG", "[Lens] Обнаружен макро-модуль: id=$id, focal=$focal, eq=${eq}mm")
                             }
-                            // 2. Сверхширокоугольная камера (ID 50 на Galaxy A, ID 58 на Galaxy S22-S24, ID 2 на S20/S21 или f < 2.0мм)
-                            else if (id == "50" || id == "58" || (id == "2" && (focal == null || focal < 2.5f)) || (focal != null && focal < 2.0f) || (eq in 10f..18f)) {
+                            // 2. Сверхширокоугольная камера
+                            else if (isSamsungWideId || (focal != null && focal < 2.0f) || (eq in 10f..18f)) {
                                 val curFocal = focal ?: 1.6f
-                                if (curFocal < foundUltraWideFocal || id == "50" || id == "58") {
+                                if (curFocal < foundUltraWideFocal || isSamsungWideId) {
                                     hasWide = true
                                     hasWideCameraHardware = true
                                     ultraWideCameraId = id
@@ -1799,14 +2058,14 @@ class FloatingCameraService : Service(),
                                     Log.i("ROUTING_DEBUG", "[Lens] Обнаружен ширик: id=$id, focal=$focal, eq=${eq}mm")
                                 }
                             }
-                            // 3. Телевик 3x (Samsung A72 / S-серия ID 52, f ~7.1мм)
-                            else if (id == "52" || (focal != null && focal in 6.0f..11.0f) || eq in 71f..110f) {
+                            // 3. Телевик 3x
+                            else if (isSamsungTeleId || (focal != null && focal in 6.0f..11.0f) || eq in 71f..110f) {
                                 hasTele3 = true
                                 teleCameraId = id
                                 Log.i("ROUTING_DEBUG", "[Lens] Обнаружен телевик 3x: id=$id, focal=$focal, eq=${eq}mm")
                             }
-                            // 4. Перископический супер-зум 5x/10x (Samsung S-серия Ultra ID 54 с f > 12мм)
-                            else if ((id == "54" && focal != null && focal > 10.0f) || (focal != null && focal > 11.0f) || eq > 110f) {
+                            // 4. Перископический супер-зум 5x/10x
+                            else if (isSamsungPeriscopeId || (focal != null && focal > 11.0f) || eq > 110f) {
                                 hasTele5 = true
                                 teleCameraId = id
                                 Log.i("ROUTING_DEBUG", "[Lens] Обнаружен перископ-телевик: id=$id, focal=$focal, eq=${eq}mm")
@@ -1816,9 +2075,10 @@ class FloatingCameraService : Service(),
                             }
                         }
 
-                        // Samsung / Xiaomi Multi-Camera: физические модули (physicalCameraIds)
+                        // Samsung / Xiaomi / Pixel Multi-Camera: физические модули (physicalCameraIds)
                         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
                             for (pid in ch.physicalCameraIds) {
+                                if (pid in failedAuxCameraIds) continue
                                 val pch = try { manager.getCameraCharacteristics(pid) } catch (_: Exception) { continue }
                                 val pfocal = pch.get(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS)?.firstOrNull()
                                 val pphys = pch.get(CameraCharacteristics.SENSOR_INFO_PHYSICAL_SIZE)
@@ -1827,19 +2087,23 @@ class FloatingCameraService : Service(),
                                 } else 0f
                                 val peq = if (pfocal != null && pdiag > 0f) pfocal * 43.27f / pdiag else 0f
 
-                                if (pid == "54" && (pfocal == null || pfocal < 3.5f)) {
+                                val isPhysMacro = isSamsungDevice && pid == "54" && (pfocal == null || pfocal < 3.5f)
+                                val isPhysWide = (pfocal != null && pfocal < 2.0f) || (peq in 10f..18f) || (isSamsungDevice && (pid == "50" || pid == "58"))
+                                val isPhysTele = (isSamsungDevice && pid == "52") || (pfocal != null && pfocal > 6.0f) || peq in 71f..110f
+
+                                if (isPhysMacro) {
                                     hasMacroCameraHardware = true
                                     macroCameraId = pid
-                                    Log.i("ROUTING_DEBUG", "[Samsung Lens] Обнаружен физический макро A-серии: pid=$pid, focal=$pfocal, eq=${peq}mm")
-                                } else if ((pfocal != null && pfocal < 2.0f) || (peq in 10f..18f) || pid == "50" || pid == "58") {
+                                    Log.i("ROUTING_DEBUG", "[Lens] Обнаружен физический макро: pid=$pid, focal=$pfocal, eq=${peq}mm")
+                                } else if (isPhysWide) {
                                     hasWide = true
                                     ultraWidePhysicalId = pid
-                                    if (ultraWideCameraId == null || pid == "50" || pid == "58") ultraWideCameraId = pid
-                                    Log.i("ROUTING_DEBUG", "[Samsung Lens] Обнаружен физический ширик: pid=$pid, focal=$pfocal, eq=${peq}mm")
-                                } else if (pid == "52" || (pfocal != null && pfocal > 6.0f) || peq in 71f..110f) {
+                                    if (ultraWideCameraId == null || (isSamsungDevice && (pid == "50" || pid == "58"))) ultraWideCameraId = pid
+                                    Log.i("ROUTING_DEBUG", "[Lens] Обнаружен физический ширик: pid=$pid, focal=$pfocal, eq=${peq}mm")
+                                } else if (isPhysTele) {
                                     hasTele3 = true
                                     telePhysicalId = pid
-                                    Log.i("ROUTING_DEBUG", "[Samsung Lens] Обнаружен физический телевик: pid=$pid, focal=$pfocal, eq=${peq}mm")
+                                    Log.i("ROUTING_DEBUG", "[Lens] Обнаружен физический телевик: pid=$pid, focal=$pfocal, eq=${peq}mm")
                                 }
                             }
                         }
@@ -1902,7 +2166,7 @@ class FloatingCameraService : Service(),
                 builder.set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, activeSelectedRange)
             }
 
-            if (currentZoomRatio < 1.0f) {
+            if (DeviceCompat.isSamsung() && currentZoomRatio < 1.0f) {
                 try {
                     val samsungZoomKey = CaptureRequest.Key("samsung.android.scaler.zoomRatio", java.lang.Float::class.java)
                     builder.set(samsungZoomKey, currentZoomRatio as java.lang.Float)
@@ -1915,14 +2179,13 @@ class FloatingCameraService : Service(),
                     val samsungZoomKey3 = CaptureRequest.Key("samsung.android.scaler.zoomMapRatio", java.lang.Integer::class.java)
                     builder.set(samsungZoomKey3, (currentZoomRatio * 1000).toInt() as java.lang.Integer)
                 } catch (_: Exception) {}
-                try {
-                    val samsungZoomKey4 = CaptureRequest.Key("com.samsung.android.scaler.zoomMapRatio", java.lang.Integer::class.java)
-                    builder.set(samsungZoomKey4, (currentZoomRatio * 1000).toInt() as java.lang.Integer)
-                } catch (_: Exception) {}
             }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                val ratioToApply = zoomRatioRange?.let {
+                    currentZoomRatio.coerceIn(it.lower, it.upper)
+                } ?: currentZoomRatio
                 try {
-                    builder.set(CaptureRequest.CONTROL_ZOOM_RATIO, currentZoomRatio)
+                    builder.set(CaptureRequest.CONTROL_ZOOM_RATIO, ratioToApply)
                 } catch (_: Exception) {
                     if (zoomRatioRange != null) {
                         val clampedForApi = currentZoomRatio.coerceIn(zoomRatioRange!!.lower, zoomRatioRange!!.upper)
@@ -1964,31 +2227,53 @@ class FloatingCameraService : Service(),
         val lower = lens.lowercase().trim()
         Log.i("ROUTING_DEBUG", "Запрос смены линзы: $lens (facing=$currentCameraFacingName, explicit=$currentExplicitCameraId)")
 
+        val manager = getSystemService(Context.CAMERA_SERVICE) as? CameraManager
+
         if (lower == "front" || lower == "селфи" || lower == "фронт") {
-            setCameraUnit("1", false)
+            val frontId = manager?.let { DeviceCompat.findPrimaryCameraId(it, CameraCharacteristics.LENS_FACING_FRONT) } ?: "1"
+            setCameraUnit(frontId, false)
             return
         }
 
         if (lower == "0.5x") {
-            currentLensName = "0.5x"
-            currentZoomRatio = 0.5f
+            val primaryBackId = manager?.let { DeviceCompat.findPrimaryCameraId(it, CameraCharacteristics.LENS_FACING_BACK) } ?: mainCameraId
+            val primaryBackZoomRange = DeviceCompat.getLogicalZoomRange(manager, primaryBackId) ?: zoomRatioRange
+            val canLogicalZoomWide = (primaryBackZoomRange != null && primaryBackZoomRange.lower <= 0.75f)
+            val usableAuxWide = ultraWideCameraId?.takeIf { it !in failedAuxCameraIds }
 
-            val canLogicalZoomWide = (zoomRatioRange != null && zoomRatioRange!!.lower <= 0.75f)
-            if (canLogicalZoomWide && currentCameraFacingName == "back" && currentExplicitCameraId == null) {
-                applyZoomToSession()
-                Log.i("ROUTING_DEBUG", "0.5x применен через бесшовный аппаратный зум 0.5x в сессии Камеры 0")
+            currentLensName = "0.5x"
+            // Предпочитаем логический зум CONTROL_ZOOM_RATIO на Pixel/Xiaomi/OnePlus/OPPO/vivo, а также на Samsung с широким диапазоном зума
+            if (canLogicalZoomWide && (!DeviceCompat.isSamsung() || usableAuxWide == null || (currentCameraFacingName == "back" && currentExplicitCameraId == null))) {
+                currentZoomRatio = maxOf(0.5f, primaryBackZoomRange!!.lower)
+                if (currentCameraFacingName == "back" && currentExplicitCameraId == null) {
+                    applyZoomToSession()
+                    Log.i("ROUTING_DEBUG", "0.5x применен через бесшовный логический зум ${currentZoomRatio}x на $primaryBackId")
+                } else {
+                    currentCameraFacingName = "back"
+                    currentExplicitCameraId = null
+                    activePhysicalCameraId = null
+                    notifyStatusUpdated()
+                    bindCamera()
+                }
                 return
             }
 
-            // Переключение на физический аппаратный ширик (ID 50 на Galaxy A, ID 58/2 на Galaxy S)
-            val wideId = ultraWideCameraId ?: "50"
-            Log.i("ROUTING_DEBUG", "Переключение на физическую широкоугольную камеру (ширик): id=$wideId")
-            currentCameraFacingName = "back"
-            currentExplicitCameraId = wideId
-            activePhysicalCameraId = null
+            if (usableAuxWide != null || DeviceCompat.isSamsung()) {
+                val wideId = usableAuxWide ?: "50"
+                Log.i("ROUTING_DEBUG", "Переключение на физическую широкоугольную камеру (ширик): id=$wideId")
+                currentCameraFacingName = "back"
+                currentExplicitCameraId = wideId
+                activePhysicalCameraId = null
+                currentZoomRatio = 1.0f
+                notifyStatusUpdated()
+                bindCamera()
+                return
+            }
+
+            // Нет ни логического ширика, ни доступного физического ID — безопасно остаёмся на 1x
+            currentLensName = "1x"
             currentZoomRatio = 1.0f
-            notifyStatusUpdated()
-            bindCamera()
+            applyZoomToSession()
             return
         }
 
@@ -2476,10 +2761,15 @@ class FloatingCameraService : Service(),
             root.put("active_range", activeFpsRangeStr)
             root.put("actual_capture_fps", actualCaptureFps.toDouble())
             root.put("last_sensor_frame_duration_ns", lastSensorFrameDurationNs)
+            root.put("sensor_frame_duration_ns", lastSensorFrameDurationNs)
             root.put("last_sensor_exposure_ns", lastSensorExposureNs)
+            root.put("sensor_exposure_ns", lastSensorExposureNs)
             root.put("last_sensor_iso", lastSensorIso)
             root.put("use_high_speed_active", useHighSpeedActive)
             root.put("high_speed_fallback_tried", highSpeedFallbackTried)
+            root.put("samsung_hal_30fps_locked", samsungHal30FpsLocked)
+            root.put("min_frame_duration_ns", lastMinFrameDurationNs)
+            root.put("samsung_video_60_ranges", samsungVideo60RangesStr)
             root.put("last_session_diag", lastSessionDiag)
 
             val manager = getSystemService(Context.CAMERA_SERVICE) as? CameraManager
@@ -2653,6 +2943,7 @@ class FloatingCameraService : Service(),
 
     fun updateFpsOnTheFly(newFps: Int) {
         targetFps = newFps
+        samsungHidden60FallbackStage = 0
         Log.i("ROUTING_DEBUG", "updateFpsOnTheFly: $newFps")
         getCameraHandler().post {
             val camera = cameraDevice
@@ -2668,9 +2959,16 @@ class FloatingCameraService : Service(),
         Log.i("ROUTING_DEBUG", "rebindResolutionOnly: ${newWidth}x${newHeight}")
         targetWidth = newWidth
         targetHeight = newHeight
+        val gen = ++rebindGeneration
         getCameraHandler().post {
             try {
                 streamer?.pauseStreaming()
+                try {
+                    cameraCaptureSession?.stopRepeating()
+                } catch (_: Exception) {}
+                try {
+                    cameraCaptureSession?.abortCaptures()
+                } catch (_: Exception) {}
                 try {
                     cameraCaptureSession?.close()
                 } catch (_: Exception) {}
@@ -2682,7 +2980,14 @@ class FloatingCameraService : Service(),
                 } catch (_: Exception) {}
                 glRenderer = null
 
-                val effectiveFps = minOf(targetFps, activeMaxFps)
+                val mgr = getSystemService(Context.CAMERA_SERVICE) as? CameraManager
+                val camId = cameraDevice?.id ?: currentExplicitCameraId ?: if (currentCameraFacingName == "back") "0" else "1"
+                val isAuxCam = (camId != "0" && camId != "1")
+                val camChars = try { mgr?.getCameraCharacteristics(camId) } catch (_: Exception) { null }
+                val cap = computeCamera60Capability(camChars, camId, newWidth, newHeight, isAuxCam)
+                activeMaxFps = cap.maxSensorFps
+                activeSupportedFps = cap.supportedFps
+                val effectiveFps = minOf(targetFps, cap.maxSensorFps)
                 val activeStreamer = streamer ?: RawH265Streamer(
                     port = 8554,
                     width = newWidth,
@@ -2698,16 +3003,23 @@ class FloatingCameraService : Service(),
                 }
 
                 val newSurface = activeStreamer.reinitCodec(newWidth, newHeight, effectiveFps, targetBitrate)
-                val camera = cameraDevice
-                if (camera != null && newSurface != null && newSurface.isValid) {
-                    startCamera2Session(camera)
-                } else {
-                    bindCamera()
-                }
+                getCameraHandler().postDelayed({
+                    if (gen != rebindGeneration) return@postDelayed
+                    try {
+                        val camera = cameraDevice
+                        if (camera != null && newSurface != null && newSurface.isValid) {
+                            startCamera2Session(camera)
+                        } else {
+                            bindCamera()
+                        }
 
-                streamer?.resumeStreaming()
-                streamer?.requestKeyFrame()
-                Log.i("ROUTING_DEBUG", "Разрешение успешно изменено на ${newWidth}x${newHeight}")
+                        streamer?.resumeStreaming()
+                        streamer?.requestKeyFrame()
+                        Log.i("ROUTING_DEBUG", "Разрешение успешно изменено на ${newWidth}x${newHeight}")
+                    } catch (e: Exception) {
+                        Log.e("ROUTING_DEBUG", "Ошибка перезапуска сессии при смене разрешения: ", e)
+                    }
+                }, 80)
             } catch (e: Exception) {
                 Log.e("ROUTING_DEBUG", "Ошибка смены разрешения: ", e)
             }
@@ -2758,6 +3070,7 @@ class FloatingCameraService : Service(),
 
         if (isResChanged || isFpsChanged) {
             highSpeedFallbackTried = false
+            samsungHidden60FallbackStage = 0
             rebindResolutionOnly(newWidth, newHeight)
             return
         }
@@ -2767,6 +3080,7 @@ class FloatingCameraService : Service(),
         if (isSwitching) return
         isSwitching = true
         highSpeedFallbackTried = false
+        samsungHidden60FallbackStage = 0
 
         currentCameraFacingName = if (currentCameraFacingName == "back") "front" else "back"
 

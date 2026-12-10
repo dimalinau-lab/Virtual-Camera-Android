@@ -18,3 +18,9 @@ local.properties
 *.apk
 *.aab
 *.ap_
+
+# Local signing secrets
+.signing/
+*.jks
+*.keystore
+signing.properties

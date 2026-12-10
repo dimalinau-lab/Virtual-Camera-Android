@@ -8,32 +8,28 @@
     android:clickable="true"
     android:focusable="true">
 
-    <!-- Card Container with Rounded Corners -->
     <androidx.cardview.widget.CardView
         android:id="@+id/overlayCard"
         android:layout_width="match_parent"
         android:layout_height="match_parent"
-        app:cardCornerRadius="16dp"
+        app:cardCornerRadius="18dp"
         app:cardElevation="10dp"
-        app:cardBackgroundColor="#0D0E15">
+        app:cardBackgroundColor="#0D1017">
 
         <FrameLayout
             android:layout_width="match_parent"
             android:layout_height="match_parent">
 
-            <!-- 1. Live Camera Preview TextureView -->
             <TextureView
                 android:id="@+id/overlayTextureView"
                 android:layout_width="match_parent"
                 android:layout_height="match_parent" />
 
-            <!-- Translucent Acrylic Border Overlay -->
             <View
                 android:layout_width="match_parent"
                 android:layout_height="match_parent"
                 android:background="@drawable/bg_floating_card" />
 
-            <!-- 2. Status Badge (LIVE / FPS) Top Left -->
             <LinearLayout
                 android:id="@+id/overlayStatusPill"
                 android:layout_width="wrap_content"
@@ -42,9 +38,9 @@
                 android:layout_margin="6dp"
                 android:orientation="horizontal"
                 android:gravity="center_vertical"
-                android:background="@drawable/bg_pill_badge"
-                android:paddingHorizontal="6dp"
-                android:paddingVertical="2dp">
+                android:background="@drawable/bg_oneui_pill"
+                android:paddingHorizontal="7dp"
+                android:paddingVertical="3dp">
 
                 <View
                     android:id="@+id/overlayStatusDot"
@@ -57,8 +53,8 @@
                     android:id="@+id/overlayStatusText"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:text="LIVE"
-                    android:textColor="#FFFFFF"
+                    android:text="@string/status_streaming"
+                    android:textColor="#F7F9FC"
                     android:textSize="9sp"
                     android:textStyle="bold" />
 
@@ -68,19 +64,18 @@
                     android:layout_height="10dp"
                     android:layout_marginStart="4dp"
                     android:src="@drawable/ic_mic_off"
-                    android:tint="#EF4444"
-                    android:visibility="gone" />
+                    app:tint="#F04438"
+                    android:visibility="gone"
+                    android:contentDescription="@null" />
             </LinearLayout>
 
-            <!-- 3. Interactive Quick Actions Overlay (Appears on Tap) -->
             <FrameLayout
                 android:id="@+id/overlayControls"
                 android:layout_width="match_parent"
                 android:layout_height="match_parent"
-                android:background="#B3000000"
+                android:background="#CC080A0E"
                 android:visibility="gone">
 
-                <!-- 2x2 Grid of Actions in the Center -->
                 <LinearLayout
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
@@ -88,7 +83,6 @@
                     android:orientation="vertical"
                     android:gravity="center">
 
-                    <!-- Row 1: Flip Camera & Mute Mic -->
                     <LinearLayout
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
@@ -100,24 +94,23 @@
                             android:layout_width="36dp"
                             android:layout_height="36dp"
                             android:layout_marginEnd="8dp"
-                            android:background="@drawable/bg_circle_action"
-                            android:padding="8dp"
+                            android:background="@drawable/bg_oneui_circle_btn"
+                            android:padding="9dp"
                             android:src="@drawable/ic_switch_camera"
-                            app:tint="#FFFFFF"
-                            android:contentDescription="Flip Camera" />
+                            app:tint="#F7F9FC"
+                            android:contentDescription="@string/action_camera" />
 
                         <ImageView
                             android:id="@+id/btnOverlayMute"
                             android:layout_width="36dp"
                             android:layout_height="36dp"
-                            android:background="@drawable/bg_circle_action"
-                            android:padding="8dp"
+                            android:background="@drawable/bg_oneui_circle_btn"
+                            android:padding="9dp"
                             android:src="@drawable/ic_mic"
-                            app:tint="#FFFFFF"
-                            android:contentDescription="Mute Microphone" />
+                            app:tint="#F7F9FC"
+                            android:contentDescription="@string/action_mic" />
                     </LinearLayout>
 
-                    <!-- Row 2: Eco / Screen Blackout & Expand to App -->
                     <LinearLayout
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
@@ -128,36 +121,35 @@
                             android:layout_width="36dp"
                             android:layout_height="36dp"
                             android:layout_marginEnd="8dp"
-                            android:background="@drawable/bg_circle_action"
-                            android:padding="8dp"
+                            android:background="@drawable/bg_oneui_circle_btn"
+                            android:padding="9dp"
                             android:src="@drawable/ic_eco"
-                            app:tint="#38BDF8"
-                            android:contentDescription="Eco Blackout" />
+                            app:tint="#6EE7B7"
+                            android:contentDescription="@string/label_eco_screen" />
 
                         <ImageView
                             android:id="@+id/btnOverlayExpand"
                             android:layout_width="36dp"
                             android:layout_height="36dp"
-                            android:background="@drawable/bg_circle_action"
-                            android:padding="8dp"
+                            android:background="@drawable/bg_oneui_circle_btn"
+                            android:padding="9dp"
                             android:src="@drawable/ic_fullscreen"
-                            app:tint="#10B981"
-                            android:contentDescription="Expand" />
+                            app:tint="#3E8BFF"
+                            android:contentDescription="@string/panel_control" />
                     </LinearLayout>
                 </LinearLayout>
 
-                <!-- Close / Stop Button at Bottom Right -->
                 <ImageView
                     android:id="@+id/btnOverlayClose"
                     android:layout_width="22dp"
                     android:layout_height="22dp"
                     android:layout_gravity="top|end"
-                    android:layout_margin="5dp"
-                    android:background="@drawable/bg_circle_action"
-                    android:padding="4dp"
+                    android:layout_margin="6dp"
+                    android:background="@drawable/bg_oneui_circle_btn"
+                    android:padding="5dp"
                     android:src="@drawable/ic_close_custom"
-                    app:tint="#EF4444"
-                    android:contentDescription="Close" />
+                    app:tint="#FCA5A5"
+                    android:contentDescription="@string/action_close" />
             </FrameLayout>
 
         </FrameLayout>

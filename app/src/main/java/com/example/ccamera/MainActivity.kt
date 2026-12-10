@@ -32,8 +32,10 @@ import android.provider.Settings
 import android.util.Log
 import android.util.Rational
 import android.view.GestureDetector
+import android.view.Gravity
 import android.view.MotionEvent
 import android.view.ScaleGestureDetector
+import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
 import android.view.Surface
@@ -51,6 +53,8 @@ import androidx.core.content.ContextCompat
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import com.example.ccamera.databinding.ActivityMainBinding
+import com.example.ccamera.databinding.SheetOneuiSettingsBinding
+import com.google.android.material.bottomsheet.BottomSheetDialog
 
 class MainActivity : AppCompatActivity() {
 
@@ -179,11 +183,12 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun updateEcoBlackoutUI() {
+        binding.ecoRingOuter.alpha = if (isAutoDimmingEnabled) 1.0f else 0.72f
         binding.btnEcoBlackout.imageTintList = ColorStateList.valueOf(
-            if (isAutoDimmingEnabled) Color.parseColor("#10B981") else Color.parseColor("#71717A")
+            if (isAutoDimmingEnabled) Color.parseColor("#6EE7B7") else Color.parseColor("#9CA3AF")
         )
-        binding.btnEcoBlackout.backgroundTintList = ColorStateList.valueOf(
-            if (isAutoDimmingEnabled) Color.parseColor("#3310B981") else Color.parseColor("#26FFFFFF")
+        binding.tvEcoLabel.setTextColor(
+            Color.parseColor(if (isAutoDimmingEnabled) "#A1AAB8" else "#71717A")
         )
     }
 
@@ -281,23 +286,30 @@ class MainActivity : AppCompatActivity() {
                         "front", "селфи", "фронт" -> getString(R.string.lens_front)
                         else -> lens
                     }
-                    textSize = 12f
+                    textSize = 11.5f
                     gravity = android.view.Gravity.CENTER
-                    setPadding(26, 10, 26, 10)
-                    setTextColor(if (isSelected) Color.WHITE else Color.parseColor("#D4D4D8"))
+                    minWidth = (42 * resources.displayMetrics.density).toInt()
+                    setPadding(
+                        (12 * resources.displayMetrics.density).toInt(),
+                        (6 * resources.displayMetrics.density).toInt(),
+                        (12 * resources.displayMetrics.density).toInt(),
+                        (6 * resources.displayMetrics.density).toInt()
+                    )
+                    setTextColor(if (isSelected) Color.parseColor("#0B0D11") else Color.parseColor("#A1AAB8"))
                     if (isSelected) {
-                        setBackgroundResource(R.drawable.bg_overlay_dot_core)
-                        backgroundTintList = ColorStateList.valueOf(Color.parseColor("#E11D48")) // Rose-600
+                        setBackgroundResource(R.drawable.bg_oneui_lens_active)
+                        backgroundTintList = null
                         setTypeface(null, android.graphics.Typeface.BOLD)
                     } else {
                         setBackgroundColor(Color.TRANSPARENT)
-                        setTypeface(null, android.graphics.Typeface.NORMAL)
+                        setTypeface(null, android.graphics.Typeface.BOLD)
                     }
                     val lp = LinearLayout.LayoutParams(
                         LinearLayout.LayoutParams.WRAP_CONTENT,
                         LinearLayout.LayoutParams.WRAP_CONTENT
                     ).apply {
-                        setMargins(6, 0, 6, 0)
+                        val m = (2 * resources.displayMetrics.density).toInt()
+                        setMargins(m, 0, m, 0)
                     }
                     layoutParams = lp
                     setOnClickListener {
@@ -352,8 +364,13 @@ class MainActivity : AppCompatActivity() {
                 val tempC = tempRaw / 10f
                 val isHot = tempC >= 42.0f
                 val overheatStr = getString(R.string.battery_overheat)
-                binding.batteryTempText.text = if (isHot) "🌡️ ${tempC.toInt()}°C $overheatStr" else "🌡️ ${tempC.toInt()}°C"
-                binding.batteryTempText.setTextColor(if (isHot) Color.parseColor("#EF4444") else Color.parseColor("#A1A1AA"))
+                binding.batteryTempText.text = if (isHot) "${tempC.toInt()}°C $overheatStr" else "${tempC.toInt()}°C"
+                val contentColor = Color.parseColor(if (isHot) "#FCA5A5" else "#A1AAB8")
+                binding.batteryTempText.setTextColor(contentColor)
+                binding.ivBatteryTemp.imageTintList = ColorStateList.valueOf(contentColor)
+                binding.batteryTempPill.setBackgroundResource(
+                    if (isHot) R.drawable.bg_oneui_pill_hot else R.drawable.bg_oneui_pill
+                )
             }
         }
     }
@@ -525,11 +542,25 @@ class MainActivity : AppCompatActivity() {
         binding = ActivityMainBinding.inflate(layoutInflater)
         setContentView(binding.root)
 
+        val dockMaxWidthPx = resources.getDimensionPixelSize(R.dimen.dock_max_width)
+        if (dockMaxWidthPx > 0) {
+            (binding.bottomPanelContainer.layoutParams as? FrameLayout.LayoutParams)?.let { lp ->
+                lp.width = dockMaxWidthPx
+                lp.gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
+                binding.bottomPanelContainer.layoutParams = lp
+            }
+            (binding.updateBanner.layoutParams as? FrameLayout.LayoutParams)?.let { lp ->
+                lp.width = dockMaxWidthPx
+                lp.gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
+                binding.updateBanner.layoutParams = lp
+            }
+        }
+
         // Автоматическое пробуждение / запуск VirtualCam на ПК (WoL / USB / Wi-Fi)
         PcWakeManager.wakePcOnLaunch(this)
         QrPairingHelper.handleIntent(this, intent)
 
-        // Адаптивные отступы Safe Area (Samsung Galaxy S22/S23/S24/Ultra, Dynamic AMOLED, punch-hole и скругления)
+        // One UI Safe Area Insets (punch-hole, curved edges, bottom gesture bar)
         ViewCompat.setOnApplyWindowInsetsListener(binding.root) { _, windowInsets ->
             val statusBars = windowInsets.getInsets(
                 WindowInsetsCompat.Type.statusBars() or WindowInsetsCompat.Type.displayCutout()
@@ -537,8 +568,8 @@ class MainActivity : AppCompatActivity() {
             val navBars = windowInsets.getInsets(WindowInsetsCompat.Type.navigationBars())
 
             val density = resources.displayMetrics.density
-            val minTopPx = (52 * density).toInt()
-            val minHorizPx = (24 * density).toInt()
+            val minTopPx = (44 * density).toInt()
+            val minHorizPx = (16 * density).toInt()
 
             val safeTop = maxOf(statusBars.top + (8 * density).toInt(), minTopPx)
             val safeLeft = maxOf(statusBars.left, minHorizPx)
@@ -551,12 +582,18 @@ class MainActivity : AppCompatActivity() {
                 binding.topBarLayout.paddingBottom
             )
 
-            val bottomLp = binding.bottomActionBar.layoutParams as? ViewGroup.MarginLayoutParams
-            if (bottomLp != null) {
-                val baseMargin = (32 * density).toInt()
-                val bottomMargin = maxOf(navBars.bottom + (16 * density).toInt(), baseMargin)
-                bottomLp.bottomMargin = bottomMargin
-                binding.bottomActionBar.layoutParams = bottomLp
+            val dockBottomPad = maxOf(navBars.bottom + (12 * density).toInt(), (18 * density).toInt())
+            binding.bottomPanelContainer.setPadding(
+                binding.bottomPanelContainer.paddingLeft,
+                binding.bottomPanelContainer.paddingTop,
+                binding.bottomPanelContainer.paddingRight,
+                dockBottomPad
+            )
+
+            val showLp = binding.btnShowBottomPanel.layoutParams as? ViewGroup.MarginLayoutParams
+            if (showLp != null) {
+                showLp.bottomMargin = dockBottomPad
+                binding.btnShowBottomPanel.layoutParams = showLp
             }
 
             windowInsets
@@ -605,15 +642,9 @@ class MainActivity : AppCompatActivity() {
             true
         }
 
-        binding.btnSecurityMode.setOnClickListener {
-            showSecurityDialog()
+        binding.btnOpenSettings.setOnClickListener {
+            showSettingsBottomSheet()
         }
-        updateSecurityChipUI()
-
-        binding.btnLanguageSelector.setOnClickListener {
-            showLanguageDialog()
-        }
-        updateLanguageSelectorUI()
 
         binding.btnHideBottomPanel.setOnClickListener {
             hideBottomPanel()
@@ -623,8 +654,8 @@ class MainActivity : AppCompatActivity() {
             showBottomPanel()
         }
 
-        binding.btnFlipCamera.setOnClickListener {
-            val service = cameraService ?: return@setOnClickListener
+        val flipClick = View.OnClickListener {
+            val service = cameraService ?: return@OnClickListener
             service.switchCamera()
             val isFront = (service.currentCameraFacing == "front")
             updateFlipCameraUI(isFront)
@@ -635,28 +666,34 @@ class MainActivity : AppCompatActivity() {
             }, 280)
             Toast.makeText(this, if (isFront) getString(R.string.cam_front) else getString(R.string.cam_back), Toast.LENGTH_SHORT).show()
         }
+        binding.btnFlipCameraContainer.setOnClickListener(flipClick)
+        binding.btnFlipCamera.setOnClickListener(flipClick)
 
-        binding.btnTorch.setOnClickListener {
-            val service = cameraService ?: return@setOnClickListener
+        val torchClick = View.OnClickListener {
+            val service = cameraService ?: return@OnClickListener
             if (service.currentCameraFacing == "front") {
                 Toast.makeText(this, getString(R.string.torch_back_only), Toast.LENGTH_SHORT).show()
-                return@setOnClickListener
+                return@OnClickListener
             }
             service.toggleTorch()
             updateTorchUI(service.isTorchOn)
             Toast.makeText(this, if (service.isTorchOn) getString(R.string.torch_on) else getString(R.string.torch_off), Toast.LENGTH_SHORT).show()
         }
+        binding.btnTorchTile.setOnClickListener(torchClick)
+        binding.btnTorch.setOnClickListener(torchClick)
 
-        binding.btnAutoFraming.setOnClickListener {
-            val service = cameraService ?: return@setOnClickListener
+        val autoFrameClick = View.OnClickListener {
+            val service = cameraService ?: return@OnClickListener
             val newState = !service.isAutoFramingEnabled
             service.setAutoFramingEnabled(newState)
             updateAutoFramingUI(newState)
             Toast.makeText(this, if (newState) getString(R.string.autoframing_on) else getString(R.string.autoframing_off), Toast.LENGTH_SHORT).show()
         }
+        binding.btnAutoFramingTile.setOnClickListener(autoFrameClick)
+        binding.btnAutoFraming.setOnClickListener(autoFrameClick)
 
-        binding.btnStabilization.setOnClickListener {
-            val service = cameraService ?: return@setOnClickListener
+        val stabClick = View.OnClickListener {
+            val service = cameraService ?: return@OnClickListener
             val newState = !service.isStabilization
             service.setStabilizationEnabled(newState)
             updateStabilizationUI(newState, service.hasOis, service.hasEis)
@@ -668,12 +705,13 @@ class MainActivity : AppCompatActivity() {
             }
             Toast.makeText(this, if (newState) getString(R.string.stabilization_on, tag) else getString(R.string.stabilization_off), Toast.LENGTH_SHORT).show()
         }
+        binding.btnStabilizationTile.setOnClickListener(stabClick)
+        binding.btnStabilization.setOnClickListener(stabClick)
 
-        binding.btnFloatingMode.setOnClickListener {
+        val pipClick = View.OnClickListener {
             toggleFloatingMode()
         }
-
-        binding.btnFloatingMode.setOnLongClickListener {
+        val pipLongClick = View.OnLongClickListener {
             if (isFloatingEnabled) {
                 if (Settings.canDrawOverlays(this)) {
                     cameraService?.showFloatingOverlay()
@@ -682,16 +720,19 @@ class MainActivity : AppCompatActivity() {
                     requestOverlayPermission()
                 }
             } else {
-                Toast.makeText(this, "Включите режим поверх приложений нажатием на кнопку", Toast.LENGTH_SHORT).show()
+                Toast.makeText(this, getString(R.string.overlay_enable_tip), Toast.LENGTH_SHORT).show()
             }
             true
         }
+        binding.btnFloatingModeTile.setOnClickListener(pipClick)
+        binding.btnFloatingMode.setOnClickListener(pipClick)
+        binding.btnFloatingModeTile.setOnLongClickListener(pipLongClick)
+        binding.btnFloatingMode.setOnLongClickListener(pipLongClick)
 
-        binding.btnEcoBlackout.setOnClickListener {
+        val ecoClick = View.OnClickListener {
             cameraService?.toggleBlackout()
         }
-
-        binding.btnEcoBlackout.setOnLongClickListener {
+        val ecoLongClick = View.OnLongClickListener {
             isAutoDimmingEnabled = !isAutoDimmingEnabled
             updateEcoBlackoutUI()
             if (isAutoDimmingEnabled) {
@@ -706,11 +747,17 @@ class MainActivity : AppCompatActivity() {
             }
             true
         }
+        binding.btnEcoBlackoutContainer.setOnClickListener(ecoClick)
+        binding.btnEcoBlackout.setOnClickListener(ecoClick)
+        binding.btnEcoBlackoutContainer.setOnLongClickListener(ecoLongClick)
+        binding.btnEcoBlackout.setOnLongClickListener(ecoLongClick)
 
-        binding.btnMuteMic.setOnClickListener {
+        val micClick = View.OnClickListener {
             val isMuted = cameraService?.toggleMicMute() ?: true
             updateMuteButtonUI(isMuted)
         }
+        binding.btnMuteMicContainer.setOnClickListener(micClick)
+        binding.btnMuteMic.setOnClickListener(micClick)
 
         // Отложенная проверка обновлений (через 2.5 сек), чтобы не тормозить холодный старт камеры и UI
         updateManager = UpdateManager(this)
@@ -765,11 +812,14 @@ class MainActivity : AppCompatActivity() {
         val drawableRes = if (enabled) R.drawable.ic_floating_window else R.drawable.ic_floating_window_off
         val iconDrawable = getSafeDrawable(drawableRes)
 
-        // Круглая кнопка в панели действий
         binding.btnFloatingMode.setImageDrawable(iconDrawable)
-        binding.btnFloatingMode.imageTintList = ColorStateList.valueOf(if (enabled) Color.parseColor("#38BDF8") else Color.parseColor("#71717A"))
-        binding.btnFloatingMode.backgroundTintList = ColorStateList.valueOf(if (enabled) Color.parseColor("#3338BDF8") else Color.parseColor("#26FFFFFF"))
-        binding.btnFloatingMode.contentDescription = if (enabled) "Работа поверх приложений: ВКЛ" else "Работа поверх приложений: ВЫКЛ"
+        val fg = Color.parseColor(if (enabled) "#93C5FD" else "#A1AAB8")
+        binding.btnFloatingMode.imageTintList = ColorStateList.valueOf(fg)
+        binding.tvFloatingModeLabel.setTextColor(fg)
+        binding.btnFloatingModeTile.setBackgroundResource(
+            if (enabled) R.drawable.bg_oneui_tile_active_blue else R.drawable.bg_oneui_tile
+        )
+        binding.btnFloatingModeTile.contentDescription = if (enabled) "Работа поверх приложений: ВКЛ" else "Работа поверх приложений: ВЫКЛ"
 
         updatePipParams()
     }
@@ -815,51 +865,56 @@ class MainActivity : AppCompatActivity() {
     private fun updateMuteButtonUI(isMuted: Boolean) {
         if (isMuted) {
             binding.btnMuteMic.setImageResource(R.drawable.ic_mic_off)
-            binding.btnMuteMic.backgroundTintList = ColorStateList.valueOf(Color.parseColor("#E53935"))
+            binding.btnMuteMic.setBackgroundResource(R.drawable.bg_oneui_circle_btn_red)
             binding.btnMuteMic.imageTintList = ColorStateList.valueOf(Color.WHITE)
+            binding.tvMicLabel.setText(R.string.label_mic_muted)
+            binding.tvMicLabel.setTextColor(Color.parseColor("#FCA5A5"))
         } else {
             binding.btnMuteMic.setImageResource(R.drawable.ic_mic)
-            binding.btnMuteMic.backgroundTintList = ColorStateList.valueOf(Color.parseColor("#33FFFFFF"))
-            binding.btnMuteMic.imageTintList = ColorStateList.valueOf(Color.WHITE)
+            binding.btnMuteMic.setBackgroundResource(R.drawable.bg_oneui_circle_btn)
+            binding.btnMuteMic.imageTintList = ColorStateList.valueOf(Color.parseColor("#F7F9FC"))
+            binding.tvMicLabel.setText(R.string.label_mic)
+            binding.tvMicLabel.setTextColor(Color.parseColor("#A1AAB8"))
         }
         updatePipParams()
     }
 
     private fun updateAutoFramingUI(enabled: Boolean) {
-        binding.btnAutoFraming.imageTintList = ColorStateList.valueOf(
-            if (enabled) Color.parseColor("#38BDF8") else Color.parseColor("#A1A1AA")
-        )
-        binding.btnAutoFraming.backgroundTintList = ColorStateList.valueOf(
-            if (enabled) Color.parseColor("#3338BDF8") else Color.parseColor("#26FFFFFF")
+        val fg = Color.parseColor(if (enabled) "#93C5FD" else "#A1AAB8")
+        binding.btnAutoFraming.imageTintList = ColorStateList.valueOf(fg)
+        binding.tvAutoFramingLabel.setTextColor(fg)
+        binding.btnAutoFramingTile.setBackgroundResource(
+            if (enabled) R.drawable.bg_oneui_tile_active_blue else R.drawable.bg_oneui_tile
         )
     }
 
     private fun updateStabilizationUI(enabled: Boolean, hasOis: Boolean = true, hasEis: Boolean = true) {
-        val activeColor = if (hasOis || hasEis) Color.parseColor("#10B981") else Color.parseColor("#F59E0B")
-        binding.btnStabilization.imageTintList = ColorStateList.valueOf(
-            if (enabled) activeColor else Color.parseColor("#A1A1AA")
-        )
-        binding.btnStabilization.backgroundTintList = ColorStateList.valueOf(
-            if (enabled) Color.parseColor("#3310B981") else Color.parseColor("#26FFFFFF")
+        val fg = Color.parseColor(if (enabled) "#93C5FD" else "#A1AAB8")
+        binding.btnStabilization.imageTintList = ColorStateList.valueOf(fg)
+        binding.tvStabilizationLabel.setTextColor(fg)
+        binding.btnStabilizationTile.setBackgroundResource(
+            if (enabled) R.drawable.bg_oneui_tile_active_blue else R.drawable.bg_oneui_tile
         )
     }
 
     private fun updateFlipCameraUI(isFront: Boolean) {
+        binding.btnFlipCamera.setBackgroundResource(
+            if (isFront) R.drawable.bg_oneui_circle_btn_active else R.drawable.bg_oneui_circle_btn
+        )
         binding.btnFlipCamera.imageTintList = ColorStateList.valueOf(
-            if (isFront) Color.parseColor("#38BDF8") else Color.parseColor("#FFFFFF")
+            Color.parseColor(if (isFront) "#93C5FD" else "#F7F9FC")
         )
-        binding.btnFlipCamera.backgroundTintList = ColorStateList.valueOf(
-            if (isFront) Color.parseColor("#3338BDF8") else Color.parseColor("#26FFFFFF")
-        )
+        binding.tvFlipLabel.setText(if (isFront) R.string.label_cam_front else R.string.label_cam_main)
+        binding.tvFlipLabel.setTextColor(Color.parseColor(if (isFront) "#93C5FD" else "#A1AAB8"))
     }
 
     private fun updateTorchUI(isTorchOn: Boolean) {
-        binding.btnTorch.post {
-            binding.btnTorch.imageTintList = ColorStateList.valueOf(
-                if (isTorchOn) Color.parseColor("#FBBF24") else Color.parseColor("#A1A1AA")
-            )
-            binding.btnTorch.backgroundTintList = ColorStateList.valueOf(
-                if (isTorchOn) Color.parseColor("#33FBBF24") else Color.parseColor("#26FFFFFF")
+        binding.btnTorchTile.post {
+            val fg = Color.parseColor(if (isTorchOn) "#FCD34D" else "#A1AAB8")
+            binding.btnTorch.imageTintList = ColorStateList.valueOf(fg)
+            binding.tvTorchLabel.setTextColor(fg)
+            binding.btnTorchTile.setBackgroundResource(
+                if (isTorchOn) R.drawable.bg_oneui_tile_active_amber else R.drawable.bg_oneui_tile
             )
         }
     }
@@ -869,15 +924,15 @@ class MainActivity : AppCompatActivity() {
             val st = cameraService?.getStatus()
             if (st != null && st.width > 0 && st.height > 0 && st.currentFps > 0) {
                 val resP = minOf(st.width, st.height)
-                binding.statusText.text = getString(R.string.status_streaming_info, resP, st.currentFps)
+                binding.statusText.text = getString(R.string.status_streaming_compact, resP, st.currentFps)
             } else {
                 binding.statusText.setText(R.string.status_streaming)
             }
-            binding.statusDot.backgroundTintList = ColorStateList.valueOf(Color.parseColor("#10B981"))
+            binding.statusDot.backgroundTintList = ColorStateList.valueOf(Color.parseColor("#12B76A"))
             showZenUi()
         } else {
             binding.statusText.setText(R.string.status_waiting_pc)
-            binding.statusDot.backgroundTintList = ColorStateList.valueOf(Color.parseColor("#FFC107"))
+            binding.statusDot.backgroundTintList = ColorStateList.valueOf(Color.parseColor("#F59E0B"))
             cancelAutoBlackout()
             if (binding.blackoutOverlay.visibility == View.VISIBLE) {
                 disableBlackout()
@@ -965,7 +1020,13 @@ class MainActivity : AppCompatActivity() {
             supportActionBar?.hide()
         } else {
             binding.topBarLayout.visibility = View.VISIBLE
-            binding.bottomPanelContainer.visibility = View.VISIBLE
+            if (!isBottomPanelHidden) {
+                binding.bottomPanelContainer.visibility = View.VISIBLE
+                binding.btnShowBottomPanel.visibility = View.GONE
+            } else {
+                binding.bottomPanelContainer.visibility = View.GONE
+                binding.btnShowBottomPanel.visibility = View.VISIBLE
+            }
             supportActionBar?.show()
             updatePipParams()
         }
@@ -1236,118 +1297,212 @@ class MainActivity : AppCompatActivity() {
         return String.format("%.1f MB", mb)
     }
 
-    private fun showLanguageDialog() {
-        val options = arrayOf(
-            getString(R.string.lang_system),
-            getString(R.string.lang_ru),
-            getString(R.string.lang_uk),
-            getString(R.string.lang_en)
-        )
-        val current = LocaleHelper.getSavedLanguage(this)
-        val selectedIndex = when (current) {
-            "ru" -> 1
-            "uk" -> 2
-            "en" -> 3
-            else -> 0
+    private fun showSettingsBottomSheet() {
+        val dialog = BottomSheetDialog(this)
+        val sheetBinding = SheetOneuiSettingsBinding.inflate(layoutInflater)
+        dialog.setContentView(sheetBinding.root)
+        dialog.behavior.skipCollapsed = true
+        dialog.setOnShowListener {
+            dialog.findViewById<View>(com.google.android.material.R.id.design_bottom_sheet)
+                ?.setBackgroundColor(Color.TRANSPARENT)
         }
 
-        AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
-            .setTitle(R.string.language_dialog_title)
-            .setSingleChoiceItems(options, selectedIndex) { dialog, which ->
-                val newLang = when (which) {
-                    1 -> "ru"
-                    2 -> "uk"
-                    3 -> "en"
-                    else -> "system"
+        fun renderSecurityState() {
+            val strictActive = !StreamAuthHelper.isLegacyTcpAllowed(this)
+            sheetBinding.btnSecStrict.setBackgroundResource(
+                if (strictActive) R.drawable.bg_oneui_seg_active else android.R.color.transparent
+            )
+            sheetBinding.btnSecStrict.setTextColor(
+                Color.parseColor(if (strictActive) "#FFFFFF" else "#A1AAB8")
+            )
+            sheetBinding.btnSecOpen.setBackgroundResource(
+                if (!strictActive) R.drawable.bg_oneui_seg_active else android.R.color.transparent
+            )
+            sheetBinding.btnSecOpen.setTextColor(
+                Color.parseColor(if (!strictActive) "#FFFFFF" else "#A1AAB8")
+            )
+        }
+
+        fun renderLangState() {
+            val cur = LocaleHelper.getSavedLanguage(this)
+            val map = listOf(
+                sheetBinding.btnLangAuto to "system",
+                sheetBinding.btnLangRu to "ru",
+                sheetBinding.btnLangUk to "uk",
+                sheetBinding.btnLangEn to "en"
+            )
+            for ((view, code) in map) {
+                val active = (cur == code) || (code == "system" && cur.isBlank())
+                view.setBackgroundResource(
+                    if (active) R.drawable.bg_oneui_lang_item_active else R.drawable.bg_oneui_lang_item
+                )
+                view.setTextColor(Color.parseColor(if (active) "#FFFFFF" else "#A1AAB8"))
+            }
+        }
+
+        fun renderPairedClients() {
+            val clients = PairingManager.getPairedClients(this)
+            sheetBinding.tvPairedTitle.text = getString(R.string.paired_pcs_title, clients.size)
+            sheetBinding.pairedClientsList.removeAllViews()
+            if (clients.isEmpty()) {
+                sheetBinding.tvPairedEmpty.visibility = View.VISIBLE
+                sheetBinding.btnRevokeAllClients.visibility = View.GONE
+                return
+            }
+            sheetBinding.tvPairedEmpty.visibility = View.GONE
+            sheetBinding.btnRevokeAllClients.visibility = View.VISIBLE
+
+            val density = resources.displayMetrics.density
+            clients.forEachIndexed { idx, entry ->
+                val row = LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = android.view.Gravity.CENTER_VERTICAL
+                    setPadding(0, (8 * density).toInt(), 0, (8 * density).toInt())
                 }
-                LocaleHelper.setLanguage(this, newLang)
-                dialog.dismiss()
-                recreate()
-            }
-            .setNegativeButton(android.R.string.cancel, null)
-            .show()
-    }
+                val infoCol = LinearLayout(this).apply {
+                    orientation = LinearLayout.VERTICAL
+                    layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+                }
+                val nameTv = TextView(this).apply {
+                    text = entry.clientId
+                    setTextColor(Color.parseColor("#F7F9FC"))
+                    textSize = 12.5f
+                    setTypeface(null, android.graphics.Typeface.BOLD)
+                }
+                val tokenTail = if (entry.token.length >= 4) "…${entry.token.takeLast(4)}" else entry.token
+                val subTv = TextView(this).apply {
+                    text = tokenTail
+                    setTextColor(Color.parseColor("#A1AAB8"))
+                    textSize = 11f
+                    typeface = android.graphics.Typeface.MONOSPACE
+                }
+                infoCol.addView(nameTv)
+                infoCol.addView(subTv)
 
-    private fun showSecurityDialog() {
-        val strictModeActive = !StreamAuthHelper.isLegacyTcpAllowed(this)
-        val pairedCount = PairingManager.getPairedClients(this).size
-        val modeLabel = getString(
-            if (strictModeActive) R.string.security_mode_strict else R.string.security_mode_compat
-        )
-        val actionLabel = getString(
-            if (strictModeActive) R.string.security_disable_strict else R.string.security_enable_strict
-        )
+                val revokeTv = TextView(this).apply {
+                    text = getString(R.string.paired_pc_revoke_action)
+                    setTextColor(Color.parseColor("#FCA5A5"))
+                    textSize = 11f
+                    setTypeface(null, android.graphics.Typeface.BOLD)
+                    gravity = android.view.Gravity.CENTER
+                    setBackgroundResource(R.drawable.bg_oneui_revoke_btn)
+                    setPadding((10 * density).toInt(), (5 * density).toInt(), (10 * density).toInt(), (5 * density).toInt())
+                    isClickable = true
+                    isFocusable = true
+                    setOnClickListener {
+                        confirmRevokeClient(entry.clientId) {
+                            renderPairedClients()
+                        }
+                    }
+                }
+                row.addView(infoCol)
+                row.addView(revokeTv)
+                sheetBinding.pairedClientsList.addView(row)
 
-        AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
-            .setTitle(R.string.security_dialog_title)
-            .setMessage(getString(R.string.security_strict_desc, modeLabel))
-            .setPositiveButton(actionLabel) { _, _ ->
-                val nextAllowLegacy = strictModeActive
-                StreamAuthHelper.setLegacyTcpAllowed(this, nextAllowLegacy)
-                updateSecurityChipUI()
-                Toast.makeText(
-                    this,
-                    getString(if (!nextAllowLegacy) R.string.security_toast_strict_on else R.string.security_toast_strict_off),
-                    Toast.LENGTH_SHORT
-                ).show()
-            }
-            .setNeutralButton(getString(R.string.paired_pcs_button, pairedCount)) { _, _ ->
-                showPairedClientsDialog()
-            }
-            .setNegativeButton(android.R.string.cancel, null)
-            .show()
-    }
-
-    private fun showPairedClientsDialog() {
-        val clients = PairingManager.getPairedClients(this)
-        val builder = AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
-            .setTitle(getString(R.string.paired_pcs_title, clients.size))
-            .setNegativeButton(android.R.string.cancel, null)
-
-        if (clients.isEmpty()) {
-            builder.setMessage(R.string.paired_pcs_empty)
-        } else {
-            val labels = clients.map { entry ->
-                val suffix = if (entry.token.length >= 4) " (…${entry.token.takeLast(4)})" else ""
-                entry.clientId + suffix
-            }.toTypedArray()
-
-            builder.setItems(labels) { _, which ->
-                confirmRevokeClient(clients[which].clientId)
-            }
-            builder.setNeutralButton(R.string.paired_pc_revoke_all) { _, _ ->
-                PairingManager.revokeAllClients(this)
-                Toast.makeText(this, getString(R.string.paired_pc_revoked_all_toast), Toast.LENGTH_SHORT).show()
+                if (idx < clients.lastIndex) {
+                    val divider = View(this).apply {
+                        layoutParams = LinearLayout.LayoutParams(
+                            LinearLayout.LayoutParams.MATCH_PARENT,
+                            maxOf(1, density.toInt())
+                        )
+                        setBackgroundColor(Color.parseColor("#12FFFFFF"))
+                    }
+                    sheetBinding.pairedClientsList.addView(divider)
+                }
             }
         }
-        builder.show()
+
+        renderSecurityState()
+        renderLangState()
+        renderPairedClients()
+
+        sheetBinding.btnCloseSettingsSheet.setOnClickListener { dialog.dismiss() }
+
+        sheetBinding.btnSecStrict.setOnClickListener {
+            if (StreamAuthHelper.isLegacyTcpAllowed(this)) {
+                StreamAuthHelper.setLegacyTcpAllowed(this, false)
+                renderSecurityState()
+                Toast.makeText(this, getString(R.string.security_toast_strict_on), Toast.LENGTH_SHORT).show()
+            }
+        }
+        sheetBinding.btnSecOpen.setOnClickListener {
+            if (!StreamAuthHelper.isLegacyTcpAllowed(this)) {
+                StreamAuthHelper.setLegacyTcpAllowed(this, true)
+                renderSecurityState()
+                Toast.makeText(this, getString(R.string.security_toast_strict_off), Toast.LENGTH_SHORT).show()
+            }
+        }
+
+        val langClick = { code: String ->
+            LocaleHelper.setLanguage(this, code)
+            dialog.dismiss()
+            recreate()
+        }
+        sheetBinding.btnLangAuto.setOnClickListener { langClick("system") }
+        sheetBinding.btnLangRu.setOnClickListener { langClick("ru") }
+        sheetBinding.btnLangUk.setOnClickListener { langClick("uk") }
+        sheetBinding.btnLangEn.setOnClickListener { langClick("en") }
+
+        sheetBinding.btnRevokeAllClients.setOnClickListener {
+            PairingManager.revokeAllClients(this)
+            renderPairedClients()
+            Toast.makeText(this, getString(R.string.paired_pc_revoked_all_toast), Toast.LENGTH_SHORT).show()
+        }
+
+        sheetBinding.switchGyroEco.isChecked = isAutoDimmingEnabled
+        sheetBinding.switchGyroEco.setOnCheckedChangeListener { _, isChecked ->
+            isAutoDimmingEnabled = isChecked
+            updateEcoBlackoutUI()
+            if (isChecked) {
+                scheduleAutoBlackout()
+                Toast.makeText(this, getString(R.string.gyro_eco_on), Toast.LENGTH_SHORT).show()
+            } else {
+                cancelAutoBlackout()
+                if (binding.blackoutOverlay.visibility == View.VISIBLE) {
+                    disableBlackout()
+                }
+                Toast.makeText(this, getString(R.string.gyro_eco_off), Toast.LENGTH_SHORT).show()
+            }
+        }
+
+        val renderBgSurvivalState = {
+            val isUnrestricted = DeviceCompat.isIgnoringBatteryOptimizations(this)
+            if (isUnrestricted) {
+                sheetBinding.tvBgStatus.text = getString(R.string.settings_bg_status_ok)
+                sheetBinding.tvBgStatus.setTextColor(Color.parseColor("#6EE7B7"))
+            } else {
+                sheetBinding.tvBgStatus.text = getString(R.string.settings_bg_status_restricted)
+                sheetBinding.tvBgStatus.setTextColor(Color.parseColor("#FBBF24"))
+            }
+            val hintRes = when (DeviceCompat.oemFamily()) {
+                OemFamily.XIAOMI -> R.string.settings_bg_oem_hint_xiaomi
+                OemFamily.BBK_COLOROS, OemFamily.VIVO -> R.string.settings_bg_oem_hint_bbk
+                OemFamily.HUAWEI_HONOR -> R.string.settings_bg_oem_hint_huawei
+                else -> R.string.settings_bg_oem_hint_generic
+            }
+            sheetBinding.tvBgOemHint.text = getString(hintRes)
+        }
+        renderBgSurvivalState()
+
+        sheetBinding.btnOpenBgSettings.setOnClickListener {
+            isNavigatingToSettings = true
+            DeviceCompat.openOemBackgroundSettings(this)
+        }
+
+        dialog.show()
     }
 
-    private fun confirmRevokeClient(clientId: String) {
+    private fun confirmRevokeClient(clientId: String, onRevoked: (() -> Unit)? = null) {
         AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
             .setTitle(R.string.paired_pc_revoke_title)
             .setMessage(getString(R.string.paired_pc_revoke_msg, clientId))
             .setPositiveButton(R.string.paired_pc_revoke_action) { _, _ ->
                 PairingManager.revokeClientById(this, clientId)
                 Toast.makeText(this, getString(R.string.paired_pc_revoked_toast, clientId), Toast.LENGTH_SHORT).show()
+                onRevoked?.invoke()
             }
             .setNegativeButton(android.R.string.cancel, null)
             .show()
-    }
-
-    private fun updateSecurityChipUI() {
-        val isStrict = !StreamAuthHelper.isLegacyTcpAllowed(this)
-        binding.tvSecurityBadge.text = getString(
-            if (isStrict) R.string.security_badge_strict else R.string.security_badge_compat
-        )
-        binding.tvSecurityBadge.setTextColor(
-            Color.parseColor(if (isStrict) "#34D399" else "#A1A1AA")
-        )
-    }
-
-    private fun updateLanguageSelectorUI() {
-        binding.tvLanguageCode.text = LocaleHelper.getDisplayCode(this)
-        updateSecurityChipUI()
     }
 
     override fun onNewIntent(intent: Intent) {
